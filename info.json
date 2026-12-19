@@ -1,0 +1,15 @@
+{
+    "name":"千幻聆音",
+    "author":"雷",
+    "intro":"【融合版】内置皮肤切换功能，兼容多版本 Spine；对局内实时换肤换音。",
+    "version":"5.0.0.0",
+    "diskURL":"",
+    "forumURL":"",
+    "importConfig": [
+		{
+			"name": "静皮语音包",
+			"path": "./",
+			"condition": ["data/skinShare.js","data/skinChange.js"]
+		}
+	]
+}
