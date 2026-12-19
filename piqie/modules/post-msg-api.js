@@ -314,6 +314,19 @@ export function createPostMsgApi(lib, game, _status) {
             },
             startPlay: function (player, data) {
                 if (!player.dynamic) return
+                // [竞态修复] loadFinish 是 worker 异步回传的，携带的是发起 PLAY 那一刻的 sprite 快照。
+                // 切换/调整皮肤时 stopDynamic 会把 primary/deputy 换成新 sprite，旧的 loadFinish
+                // 迟到后若仍无条件 startPlay，会用旧 sprite 停掉当前节点、播回旧皮肤 → 表现为“动皮停止/错乱”，
+                // 多次操作恰好最后一次是新的才“恢复”。这里只接受属于当前 primary/deputy 的 loadFinish，
+                // 过期的直接丢弃。用 id 而非对象引用比对（结构化克隆后引用已不同）。
+                var loadSprite = data && data.sprite
+                if (loadSprite && loadSprite.id != null) {
+                    var primary = player.dynamic.primary
+                    var deputy = player.dynamic.deputy
+                    var curId = loadSprite.id
+                    var isCurrent = (primary && primary.id === curId) || (deputy && deputy.id === curId)
+                    if (!isCurrent) return
+                }
                 skinSwitch.rendererOnMessage.addListener(player, 'logMessage', function (data) {
                     console.log('dyWorker', data)
                 })

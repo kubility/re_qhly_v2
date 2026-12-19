@@ -8,98 +8,82 @@ export function dynamicInit(lib, skinSwitch) {
         return
     }
     
+    // [修复] 保存参数只能作为“只读数据源”。原实现把 saveSkinParams 里的数组/对象
+    // 直接挂到 decadeUI.dynamicSkin，并反复 Object.assign，导致两份配置共享引用；
+    // 调整参数写盘后，下一次开局回读时会把运行时字段和旧引用一起带进来，才是
+    // “一调整后面就坏”的真正原因。这里统一深拷贝后再合并，绝不让双方共享对象。
     function updateDecadeDynamicSkin() {
-        window.__qhlyDebug && console.log('=== updateDecadeDynamicSkin 开始执行 ===');
-        if (!skinSwitch.saveSkinParams) {
-            window.__qhlyDebug && console.log('saveSkinParams不存在，跳过应用');
-            return;
-        }
-        window.__qhlyDebug && console.log('当前saveSkinParams:', skinSwitch.saveSkinParams);
+        if (!skinSwitch.saveSkinParams || !window.decadeUI || !decadeUI.dynamicSkin) return;
+        // [修复] 自包含递归深拷贝。qhly_deepClone 对数组只做 [...]，是浅拷贝；
+        // 双将裁剪的 x:[[0,0.31],0.25] 内部数组仍会与存档共享引用，必须自己递归。
+        // 不依赖 game.qhly_deepClone，也避免调用时机差异导致 game 未就绪。
+        var deepCopy = function (v, seen) {
+            if (v == null || typeof v !== 'object') return v;
+            seen = seen || [];
+            for (var i = 0; i < seen.length; i++) {
+                if (seen[i][0] === v) return seen[i][1];
+            }
+            var out = Array.isArray(v) ? [] : {};
+            seen.push([v, out]);
+            if (Array.isArray(v)) {
+                for (var j = 0; j < v.length; j++) out[j] = deepCopy(v[j], seen);
+            } else {
+                for (var key in v) out[key] = deepCopy(v[key], seen);
+            }
+            return out;
+        };
+        var clone = deepCopy;
+        var copyVal = deepCopy;
+        var mergeAction = function (target, saved) {
+            if (!saved || typeof saved !== 'object') return target;
+            var res;
+            if (typeof target === 'string') res = { action: target };
+            else if (target === true || !target || typeof target !== 'object') res = {};
+            else res = clone(target);
+            for (var p in saved) {
+                if (p === 'player') continue;
+                res[p] = copyVal(saved[p]);
+            }
+            return res;
+        };
 
         for (let k in skinSwitch.saveSkinParams) {
-            window.__qhlyDebug && console.log(`处理角色: ${k}`);
             for (let m in skinSwitch.saveSkinParams[k]) {
-                window.__qhlyDebug && console.log(`  处理皮肤: ${m}`);
-                if (decadeUI.dynamicSkin[k] && decadeUI.dynamicSkin[k][m]) {
-                    window.__qhlyDebug && console.log(`    找到对应的dynamicSkin配置`);
-                    window.__qhlyDebug && console.log(`    保存的参数:`, skinSwitch.saveSkinParams[k][m]);
-                    let gongji = decadeUI.dynamicSkin[k][m].gongji
-                    if (skinSwitch.saveSkinParams[k][m].gongji) {
-                        if (typeof gongji === 'string') {
-                            gongji = {
-                                action: gongji
-                            }
-                        } else if (gongji === true) {
-                            gongji = {}
-                        } else if (typeof gongji !== 'object') {
-                            gongji = {}
+                var target = decadeUI.dynamicSkin[k] && decadeUI.dynamicSkin[k][m];
+                if (!target) continue;
+                var saved = clone(skinSwitch.saveSkinParams[k][m]);
+                if (!saved || typeof saved !== 'object') continue;
+
+                for (var key of ['x', 'y', 'scale', 'angle', 'daijiteshu', 'daijishan', 'play2', 'shan']) {
+                    if (saved[key] != null) target[key] = copyVal(saved[key]);
+                }
+                if (saved.gongji === true) target.gongji = {};
+                else if (saved.gongji) target.gongji = mergeAction(target.gongji, saved.gongji);
+                if (saved.teshu != null) {
+                    target.teshu = (typeof saved.teshu === 'string') ? saved.teshu : mergeAction(target.teshu, saved.teshu);
+                }
+                for (var part of ['beijing', 'qianjing', 'chuchang', 'hudong']) {
+                    if (saved[part] && typeof saved[part] === 'object') {
+                        var base = target[part] && typeof target[part] === 'object' ? clone(target[part]) : {};
+                        for (var p2 in saved[part]) {
+                            if (p2 === 'player') continue;
+                            base[p2] = copyVal(saved[part][p2]);
                         }
-                        if (gongji) {
-                            gongji = Object.assign(gongji, skinSwitch.saveSkinParams[k][m].gongji)
-                        }
-                    }
-                    for (let assignK of ['x', 'y', 'scale', 'angle', 'daijiteshu', 'daijishan']) {
-                        if (skinSwitch.saveSkinParams[k][m][assignK] != null) {
-                            window.__qhlyDebug && console.log(`      应用${assignK}参数:`, skinSwitch.saveSkinParams[k][m][assignK]);
-                            decadeUI.dynamicSkin[k][m][assignK] = skinSwitch.saveSkinParams[k][m][assignK];
-                            window.__qhlyDebug && console.log(`      应用后的值:`, decadeUI.dynamicSkin[k][m][assignK]);
-                        }
-                    }
-                    if (decadeUI.dynamicSkin[k][m].beijing && skinSwitch.saveSkinParams[k][m].beijing) {
-                        decadeUI.dynamicSkin[k][m].beijing = Object.assign(decadeUI.dynamicSkin[k][m].beijing, skinSwitch.saveSkinParams[k][m].beijing)
-                    }
-                    if (decadeUI.dynamicSkin[k][m].qianjing && skinSwitch.saveSkinParams[k][m].qianjing) {
-                        decadeUI.dynamicSkin[k][m].qianjing = Object.assign(decadeUI.dynamicSkin[k][m].qianjing, skinSwitch.saveSkinParams[k][m].qianjing)
-                    }
-                    if (gongji) {
-                        decadeUI.dynamicSkin[k][m].gongji = gongji
-                    }
-                    if (skinSwitch.saveSkinParams[k][m].qhlx) {
-                        decadeUI.dynamicSkin[k][m].qhlx = skinSwitch.saveSkinParams[k][m].qhlx
-                    }
-                    if (decadeUI.dynamicSkin[k][m].chuchang && skinSwitch.saveSkinParams[k][m].chuchang) {
-                        decadeUI.dynamicSkin[k][m].chuchang = Object.assign(decadeUI.dynamicSkin[k][m].chuchang, skinSwitch.saveSkinParams[k][m].chuchang)
-                    }
-                    if (skinSwitch.saveSkinParams[k][m].teshu != null) {
-                        if (typeof skinSwitch.saveSkinParams[k][m].teshu === 'string') {
-                            decadeUI.dynamicSkin[k][m].teshu = skinSwitch.saveSkinParams[k][m].teshu
-                        } else if (decadeUI.dynamicSkin[k][m].teshu && typeof decadeUI.dynamicSkin[k][m].teshu === 'object' && typeof skinSwitch.saveSkinParams[k][m].teshu === 'object') {
-                            decadeUI.dynamicSkin[k][m].teshu = Object.assign(decadeUI.dynamicSkin[k][m].teshu, skinSwitch.saveSkinParams[k][m].teshu)
-                        } else if (typeof skinSwitch.saveSkinParams[k][m].teshu === 'object') {
-                            decadeUI.dynamicSkin[k][m].teshu = skinSwitch.saveSkinParams[k][m].teshu
-                        }
-                    }
-                    if (decadeUI.dynamicSkin[k][m].hudong && skinSwitch.saveSkinParams[k][m].hudong) {
-                        decadeUI.dynamicSkin[k][m].hudong = Object.assign(decadeUI.dynamicSkin[k][m].hudong, skinSwitch.saveSkinParams[k][m].hudong)
-                    }
-                    if (skinSwitch.saveSkinParams[k][m].play2 != null) {
-                        decadeUI.dynamicSkin[k][m].play2 = skinSwitch.saveSkinParams[k][m].play2
-                    }
-                    if (skinSwitch.saveSkinParams[k][m].shan != null) {
-                        decadeUI.dynamicSkin[k][m].shan = skinSwitch.saveSkinParams[k][m].shan
-                    }
-                    if (skinSwitch.saveSkinParams[k][m].daijiteshu != null) {
-                        decadeUI.dynamicSkin[k][m].daijiteshu = skinSwitch.saveSkinParams[k][m].daijiteshu
-                    }
-                    if (skinSwitch.saveSkinParams[k][m].daijishan != null) {
-                        decadeUI.dynamicSkin[k][m].daijishan = skinSwitch.saveSkinParams[k][m].daijishan
+                        target[part] = base;
                     }
                 }
+                if (saved.qhlx != null) target.qhlx = clone(saved.qhlx);
             }
         }
         for (let k in decadeUI.dynamicSkin) {
             for (let skinName in decadeUI.dynamicSkin[k]) {
                 try {
-                    decadeUI.dynamicSkin[k][skinName].skinName = skinName
+                    decadeUI.dynamicSkin[k][skinName].skinName = skinName;
                 } catch (e) {
-                    let str = "";
-                    str += k + ":" + skinName + "\n";
-                    str += JSON.stringify(decadeUI.dynamicSkin[k][skinName]);
-                    alert(str);
+                    // 单个坏配置不应中断整条回读链，也不弹 alert 阻塞手机 WebView。
                 }
             }
         }
-        window.__qhlyDebug && console.log('=== updateDecadeDynamicSkin 执行完成 ===');
     }
     
     function overrides(dest, src) {

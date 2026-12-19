@@ -9,7 +9,7 @@
  */
 import { lib, game, ui, get, _status } from '../core/context.js';
 import { extendSharedSkin, currentTheme, applySkinEdit } from './skin-resolve.js';
-import { ensureQuota, releaseDynamic } from './dynamic-slot.js';
+import { ensureQuota, releaseDynamic, acquireQuota, releaseQuota } from './dynamic-slot.js';
 import { bindAvatarClicks, syncJieMark, stripJieFromName } from './avatar-interaction.js';
 
 export function createPlayerLifecycle() {
@@ -78,8 +78,9 @@ export function createPlayerLifecycle() {
             }
           } else skin = skins[Object.keys(skins)[0]];
           if (skin == null) continue;
-          skin = game.qhly_formatDS(skin, avatars[i]);
+          // [修复] formatDS 会原地改写配置，必须先拷贝，避免污染 decadeUI.dynamicSkin。
           var skinCopy = game.qhly_deepClone(skin);
+          skinCopy = game.qhly_formatDS(skinCopy, avatars[i]);
           if (skinCopy.action && skinCopy.pos) skinCopy.action = "ChuChang";
           if (skinCopy.speed == undefined) skinCopy.speed = 1;
           if (!skinCopy.skinName) skinCopy.skinName = keys[i];
@@ -102,7 +103,7 @@ export function createPlayerLifecycle() {
           // 修改3 end
           if (!increased) {
             increased = true;
-            decadeUI.CUR_DYNAMIC++;
+            acquireQuota(this);
           }
 
           var forces = 'qun';
@@ -256,22 +257,22 @@ export function createPlayerLifecycle() {
         else deputy = false;
         if (this.dynamic) {
           this.stopDynamic(primary, deputy);
-          decadeUI.CUR_DYNAMIC--;
+          releaseQuota(this);
         }
         if (skin) {
           this.playDynamic(skinCopy, deputy, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
-          decadeUI.CUR_DYNAMIC++;
+          acquireQuota(this);
         }
         var forces = 'qun';
         if (lib.character[this.name1]) forces = lib.character[this.name1][1];
       } else {
         if (this.dynamic) {
           this.stopDynamic();
-          decadeUI.CUR_DYNAMIC--;
+          releaseQuota(this);
         }
         if (skin) {
           this.playDynamic(skinCopy, false, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
-          decadeUI.CUR_DYNAMIC++;
+          acquireQuota(this);
           // 修复：换肤目标动皮可能没有 background 字段，无判空会拼出 .../undefined 的背景 URL。
           if (skin.background) {
             this.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/十周年UI/assets/dynamic/' + skin.background + '")';
@@ -339,6 +340,12 @@ export function createPlayerLifecycle() {
     }
 
     if (typeof animation == 'string') animation = { name: animation };
+    // [修复] decadeUI.dynamicSkin 是全局共享配置，而本函数会原地改写 x/clip/clipSlots/
+    // player/deputy/outcropMask 等运行时字段。所有入口必须先深拷贝，绝不能让播放过程
+    // 污染全局配置；否则切换/调整后全局配置逐次变形，重开时就会加载出坏参数。
+    if (animation && typeof animation === 'object' && typeof game.qhly_deepClone === 'function') {
+      animation = game.qhly_deepClone(animation);
+    }
     const dybgxishu = (lib.config.qhly_lutouType && lib.config.qhly_lutouType == 'shousha') ? 0.873 : 0.9;
     if (this.doubleAvatar) {
       function clip(anim, cut) {

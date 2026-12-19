@@ -113,6 +113,7 @@ export function createDynamicPlayer() {
           dynamic.useMipMaps = this.useMipMaps;
           dynamic.dprAdaptive = this.dprAdaptive;
           dynamic.outcropMask = this.outcropMask;
+          var self = this;
           var run = function () {
             var t = dynamic.playSpine(sprite);
             t.opacity = 0;
@@ -122,7 +123,13 @@ export function createDynamicPlayer() {
           if (dynamic.hasSpine(sprite.name)) {
             run();
           } else {
-            dynamic.loadSpine(sprite.name, 'skel', run);
+            // [竞态修复] loadSpine 是异步的：切换/调整皮肤时，旧 sprite 的加载回调会在
+            // 新 sprite 已经 play 之后才到达，若仍 playSpine 旧 sprite 就会把当前动皮停掉/覆盖。
+            // 只校验异步回调；同步命中路径里 primary/deputy 尚未在 lifecycle 赋值，不能校验。
+            dynamic.loadSpine(sprite.name, 'skel', function () {
+              if (self.primary !== sprite && self.deputy !== sprite) return;
+              run();
+            });
           }
         }
 

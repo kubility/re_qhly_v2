@@ -595,8 +595,8 @@ export function registerSkinOperations() {
         if (character2) {
           bool1 = false, bool2 = true;
         } else if (nodes[dy][1] == 'name2') bool1 = false, bool2 = true;
-        node.stopDynamic(bool1, bool2);
-        game.qhly_checkYH(node);
+        // [修复] 必须先确认目标动皮存在，再停旧动皮。否则切到没有动皮配置的静态皮肤时，
+        // 下面会直接 return，留下“已停播、无新动皮”的空状态，表现为动皮停止。
         if (_status.mode != null) {
           var skins;
           var dskins = decadeUI.dynamicSkin;
@@ -642,7 +642,9 @@ export function registerSkinOperations() {
             }
             return;
           }
-          skin = game.qhly_formatDS(skin, character);
+          node.stopDynamic(bool1, bool2);
+          game.qhly_checkYH(node);
+          skin = game.qhly_formatDS(game.qhly_deepClone(skin), character);
           var editArgument1 = 'dynamic', editArgument2 = 'beijing';
           if (game.qhly_getPlayerStatus(node, character2, character) == 2) {
             if (skin.special && skin.special.condition && (skin.special.condition.lowhp || skin.special.condition.juexingji)) {

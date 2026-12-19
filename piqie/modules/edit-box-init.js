@@ -1019,9 +1019,14 @@ export function createEditBoxInitMethods(lib, game, ui, get, _status, skinSwitch
                     // 保存当前模式的位置数据
                     adjustX[1] = Number(adjustX[1].toFixed(3))
                     adjustY[1] = Number(adjustY[1].toFixed(3))
+                    // [修复] 递归拷贝，双将裁剪的 x/y 可能是嵌套数组，[...arr] 只断最外层
+                    let copyPosArr = function (arr) {
+                        if (!Array.isArray(arr)) return arr;
+                        return arr.map(function (v) { return Array.isArray(v) ? copyPosArr(v) : v; });
+                    };
                     let modeData = {
-                        x: adjustX,
-                        y: adjustY,
+                        x: copyPosArr(adjustX),
+                        y: copyPosArr(adjustY),
                         scale: Number(adjustScale.toFixed(3)),
                         angle: Number(adjustAngle.toFixed(3))
                     }
@@ -1032,19 +1037,29 @@ export function createEditBoxInitMethods(lib, game, ui, get, _status, skinSwitch
                     } else {
                         toSaveData[k] = modeData
                     }
-                    function formatParams(obj, indent = '\t') {
+                    function formatParams(obj, indent = '\t', seen = new WeakSet()) {
                         if (obj === null) return 'null'
                         if (typeof obj !== 'object') {
                             if (typeof obj === 'string') return `"${obj}"`
                             return String(obj)
                         }
+                        // [修复] 防止运行时自引用字段混入存档时无限递归，直接写成 null 断开。
+                        if (seen.has(obj)) return 'null'
+                        seen.add(obj)
                         if (Array.isArray(obj)) {
-                            return `[${obj.join(', ')}]`
+                            const arr = `[${obj.map(function (v) {
+                                return formatParams(v, indent, seen)
+                            }).join(', ')}]`
+                            seen.delete(obj)
+                            return arr
                         }
-                        
+
                         const keys = Object.keys(obj)
-                        if (keys.length === 0) return '{}'
-                        
+                        if (keys.length === 0) {
+                            seen.delete(obj)
+                            return '{}'
+                        }
+
                         const propOrder = ['x', 'y', 'angle', 'scale', 'name', 'action', 'speed', 'shizhounian', 'gongji', 'teshu', 'chuchang', 'beijing', 'qianjing', 'qhlx']
                         keys.sort((a, b) => {
                             const aIndex = propOrder.indexOf(a)
@@ -1054,21 +1069,17 @@ export function createEditBoxInitMethods(lib, game, ui, get, _status, skinSwitch
                             if (bIndex !== -1) return 1
                             return a.localeCompare(b)
                         })
-                        
+
                         const lines = ['{']
                         keys.forEach((key, index) => {
                             const value = obj[key]
                             const isLast = index === keys.length - 1
                             const keyStr = /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(key) ? key : `"${key}"`
                             const nextIndent = indent + '\t'
-                            
-                            if (typeof value === 'object' && value !== null && !Array.isArray(value)) {
-                                lines.push(`${indent}\t${keyStr}: ${formatParams(value, nextIndent)}${isLast ? '' : ','}`)
-                            } else {
-                                lines.push(`${indent}\t${keyStr}: ${formatParams(value, nextIndent)}${isLast ? '' : ','}`)
-                            }
+                            lines.push(`${indent}\t${keyStr}: ${formatParams(value, nextIndent, seen)}${isLast ? '' : ','}`)
                         })
                         lines.push(`${indent}}`)
+                        seen.delete(obj)
                         return lines.join('\n')
                     }
                     let str = `window.skinSwitchLoadParams = function(lib, game, ui, get, ai, _status){\n`
@@ -1094,10 +1105,9 @@ export function createEditBoxInitMethods(lib, game, ui, get, _status, skinSwitch
                         })
                     }
 
-                    // 修改千幻雷修版本的值
-                    if (skinSwitch.saveSkinParams[playerName][saveKey].qhlx) {
-                        decadeUI.dynamicSkin[playerName][saveKey].qhlx = skinSwitch.saveSkinParams[playerName][saveKey].qhlx
-                    }
+                    // [修复] 不再把 saveSkinParams.qhlx 直接挂到 decadeUI.dynamicSkin。
+                    // 即时预览已由 worker 的 ADJUST 完成，回读统一交给 updateDecadeDynamicSkin
+                    // 做深拷贝合并，避免保存参数与全局配置共享引用。
                 }
             }
 

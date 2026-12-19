@@ -489,6 +489,9 @@ export function createDynamicMethods(lib, game, ui, skinSwitch) {
 
                     let skin = avatarSkins[skinName]
                     if (!skin) return
+                    // [修复] 不能改 decadeUI.dynamicSkin 里的共享配置：下面会写 player/deputy/name，
+                    // playDynamic 还会写 x/clip/clipSlots。这里先深拷贝，避免每次换肤都把全局配置改坏。
+                    skin = game.qhly_deepClone(skin)
                     player.stopDynamic(isPrimary, !isPrimary)
 
 
@@ -559,6 +562,8 @@ export function createDynamicMethods(lib, game, ui, skinSwitch) {
                 const skins = dskins[avatarName]
                 let skin = skins[skinName]
                 if (!skin) return
+                // [修复] 同上：选肤流程不得污染 decadeUI.dynamicSkin 的共享对象。
+                skin = game.qhly_deepClone(skin)
 
                 player.stopDynamic(isPrimary, !isPrimary)
                 skin.player = skin
@@ -617,7 +622,13 @@ export function createDynamicMethods(lib, game, ui, skinSwitch) {
                         skinSwitch.selectSkinData.value = e.alt;
                         e.style.backgroundImage = "url(" + skinSwitch.url + "/assets/image/base/skin_bg.png)";
                         skinSwitch.selectSkinData.temp = e;
-                        var skin = decadeUI.dynamicSkin[player.name][e.alt];
+                        // [修复] 先判空：qhly_deepClone(undefined) 会返回空对象，
+                        // 若不判空会把“皮肤不存在”变成静默停播（原本会抛错中断）。
+                        var skinGroup = decadeUI.dynamicSkin[player.name];
+                        var skin = skinGroup && skinGroup[e.alt];
+                        if (!skin) return;
+                        // [修复] 同上：这里原本直接改全局配置对象，切换几次后参数会逐次变形。
+                        skin = game.qhly_deepClone(skin);
                         // if (skin.action) delete skin.action;
                         player.stopDynamic();
                         skinSwitch.huanfu.parent = player;

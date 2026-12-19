@@ -48,7 +48,15 @@ onmessage = function (e) {
             var sprite = (typeof data.sprite == 'string') ? { name: data.sprite } : data.sprite;
             sprite.loop = true;
 
+            // [竞态修复] 与主线程 dynamic-player.js、startPlay 两处校验同构：
+            // loadSpine 是异步的，调整参数/切换皮肤后旧 sprite 的加载回调可能迟到。
+            // 若仍无条件 playSpine 旧 sprite，会把刚播上的新动皮覆盖成静皮/错皮。
+            // 按主/副将分槽位记录当前有效 sprite.id（二者共用同一个 dynamic 实例）。
+            var curSlot = sprite.deputy ? '_qhlyCurDeputy' : '_qhlyCurPrimary';
+            dynamic[curSlot] = sprite.id;
+
             var run = function () {
+                if (dynamic[curSlot] !== sprite.id) return;  // 已被后续 PLAY/STOP 取代，丢弃
                 var t = dynamic.playSpine(sprite);
                 if (sprite.deputy) {
                     t.opacity = 0;
@@ -74,6 +82,10 @@ onmessage = function (e) {
             var dynamic = dynamics.getById(data.id);
             if (!dynamic) return;
 
+            // 停播时让对应槽位的在途加载回调失效，避免停后又把旧骨骼播回来
+            if (data.sprite) {
+                dynamic[data.sprite.deputy ? '_qhlyCurDeputy' : '_qhlyCurPrimary'] = undefined;
+            }
             dynamic.stopSpine(data.sprite);
             break;
 
@@ -97,6 +109,8 @@ onmessage = function (e) {
             var dynamic = dynamics.getById(data.id);
             if (!dynamic) return;
 
+            dynamic._qhlyCurPrimary = undefined;
+            dynamic._qhlyCurDeputy = undefined;
             dynamic.stopSpineAll();
             break;
 

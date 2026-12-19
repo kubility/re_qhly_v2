@@ -24,12 +24,40 @@ export function ensureQuota(decadeUI) {
 }
 
 /**
+ * 归还 player 持有的那一份动皮配额（幂等）。
+ * 增减配额必须以 player 上的账本标志为准，而不是以 this.dynamic 是否存在为准：
+ * reinit 换肤会先 CUR--（stopDynamic 后 this.dynamic 仍残留空壳），若换肤目标无动皮
+ * 则不会 CUR++，此时若仅凭 this.dynamic 判存在就再减一次，会误扣其他在场武将的份额。
+ */
+export function releaseQuota(player) {
+  if (player._qhlyHasQuota) {
+    player._qhlyHasQuota = false;
+    if (typeof decadeUI !== 'undefined' && decadeUI && typeof decadeUI.CUR_DYNAMIC === 'number') {
+      if (decadeUI.CUR_DYNAMIC > 0) decadeUI.CUR_DYNAMIC--;
+    }
+  }
+}
+
+/** 占用一份动皮配额（幂等）；成功返回 true 表示本次确实新增了一份 */
+export function acquireQuota(player) {
+  if (!player._qhlyHasQuota) {
+    player._qhlyHasQuota = true;
+    if (typeof decadeUI !== 'undefined' && decadeUI && typeof decadeUI.CUR_DYNAMIC === 'number') {
+      decadeUI.CUR_DYNAMIC++;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
  * 彻底释放 player 身上的动皮实例。
- * [修复·重写] 武将离场时销毁实例，释放 worker / WebGL context / 槽位。
+ * 武将离场时销毁实例，释放 worker / WebGL context / 槽位；配额归还交给 releaseQuota。
  * 切换皮肤走 stopDynamic + playDynamic 复用，不经过这里；destroy 有幂等保护。
  */
 export function releaseDynamic(player) {
   var dyn = player.dynamic;
+  releaseQuota(player);
   if (dyn && typeof dyn.destroy === 'function') dyn.destroy();
   player.dynamic = null;
 }

@@ -70,6 +70,9 @@ export let CONTENT = function (config, pack) {
             const avatar = isPrimary ? player.dynamic.primary : player.dynamic.deputy
             let { isOrigin, huanfuEffect } = extraParams
             // 标明这时转换播放骨骼
+            // [修复] formatDS 会原地改写配置，先深拷贝，避免 transform 流程污染
+            // decadeUI.dynamicSkin；后续 playDynamic 还会再拷贝一次作为播放副本。
+            dstInfo = game.qhly_deepClone(dstInfo);
             dstInfo = game.qhly_formatDS(dstInfo, player.name);
             dstInfo = Object.assign({}, dstInfo)
             dstInfo._transform = true
