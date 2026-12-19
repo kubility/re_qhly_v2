@@ -1138,12 +1138,13 @@ export function createPreviewDynamicMethods(lib, game, ui, skinSwitch) {
                 }
             }
 
-            // 页面可见性变化时保存路径
-            document.addEventListener('visibilitychange', () => {
+            // 页面可见性变化时保存路径（具名函数，关闭时移除，避免多次打开预览累积监听器）
+            const onVisibilityChange = () => {
                 if (document.hidden) {
                     saveCurrentPath()
                 }
-            })
+            }
+            document.addEventListener('visibilitychange', onVisibilityChange)
 
             // 页面卸载时保存路径
             window.addEventListener('beforeunload', saveCurrentPath)
@@ -2612,12 +2613,17 @@ export function createPreviewDynamicMethods(lib, game, ui, skinSwitch) {
                 let self = background
                 // let self = document.getElementById('previewWindowDiv')
                 let parent = self.parentElement
-                // 停止当前的render
+                // 停止当前的render：让动画节点标记 completed，渲染循环在节点清空后自行停止
                 isClosed = true
+                animationManager.stopSpineAll()
+                // 移除本次预览注册的路径保存监听器，避免闭包持有 canvas / animationManager 造成泄漏
+                document.removeEventListener('visibilitychange', onVisibilityChange)
+                window.removeEventListener('beforeunload', saveCurrentPath)
+                window.removeEventListener('pagehide', saveCurrentPath)
                 thunderAllowTouch()
                 setTimeout(() => {
                     // 延时删除节点, 等待最后一次渲染完成
-                    parent.removeChild(self)
+                    if (self.parentNode === parent) parent.removeChild(self)
                 }, 200)
             })
 

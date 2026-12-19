@@ -469,9 +469,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         skinSwitch.qhly_checkFileExist(path, exists => {
                             if (exists) {
                                 game.playAudio("..", path)
-                            } else {
-                                game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + ".mp3")
                             }
+                            // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
                     if (data.action === 'GongJi') {
@@ -480,9 +479,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         skinSwitch.qhly_checkFileExist(path, exists => {
                             if (exists) {
                                 game.playAudio("..", path)
-                            } else {
-                                game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + "_1.mp3")
                             }
+                            // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
                     if (data.action === 'TeShu') {
@@ -491,9 +489,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         skinSwitch.qhly_checkFileExist(path, exists => {
                             if (exists) {
                                 game.playAudio("..", path)
-                            } else {
-                                game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + "_2.mp3")
                             }
+                            // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
                 })
@@ -627,9 +624,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         skinSwitch.qhly_checkFileExist(path, exists => {
                             if (exists) {
                                 game.playAudio("..", path)
-                            } else {
-                                game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + ".mp3")
                             }
+                            // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
                     if (data.action === 'GongJi') {
@@ -638,9 +634,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         skinSwitch.qhly_checkFileExist(path, exists => {
                             if (exists) {
                                 game.playAudio("..", path)
-                            } else {
-                                game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + "_1.mp3")
                             }
+                            // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
                     if (data.action === 'TeShu') {
@@ -649,9 +644,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         skinSwitch.qhly_checkFileExist(path, exists => {
                             if (exists) {
                                 game.playAudio("..", path)
-                            } else {
-                                game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + "_2.mp3")
                             }
+                            // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
                 })

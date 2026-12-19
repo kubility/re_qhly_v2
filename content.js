@@ -997,11 +997,9 @@ export let CONTENT = function (config, pack) {
           return;
         }
       } else if (typeof resolveLocalFileSystemURL !== 'undefined') {
-        resolveLocalFileSystemURL(nonameInitialized + path, (function (name) {
-          return function (entry) {
-            callback(true);
-          }
-        }(name)), function () {
+        resolveLocalFileSystemURL(nonameInitialized + path, function (entry) {
+          callback(true);
+        }, function () {
           callback(false);
         });
       } else {
@@ -1157,7 +1155,7 @@ export let CONTENT = function (config, pack) {
       return false;
     };
     game.qhly_hasGuozhanAudio = function (name) {
-      if (lib.config.gzaudioList && lib.config.qhly_guozhan !== false) {
+      if (lib.config.qhly_gzaudioList && lib.config.qhly_guozhan !== false) {
         return lib.config.qhly_gzaudioList.includes(name);
       }
       return false;
@@ -2089,7 +2087,7 @@ export let CONTENT = function (config, pack) {
         }
       }
       var realName = game.qhly_getRealName(name);//添加皮肤共享
-      if (!pkg) pkg = game.qhly_foundPackage(pkg);
+      if (!pkg) pkg = game.qhly_foundPackage(name);
       var taici;
       if (!skin) {
         var dinfo = lib.qhly_dirskininfo[realName];

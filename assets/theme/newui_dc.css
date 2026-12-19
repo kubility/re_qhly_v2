@@ -1189,7 +1189,7 @@
     background-size: 100% 100%;
     background-position: center;
     background-repeat: no-repeat;
-    background-image: url('newui_arrow_left.png');
+    background-image: url('../image/newui_arrow_left.png');
 }
 
 .qh-page-skin>.qh-page-skin-rightarrow {
@@ -1202,7 +1202,7 @@
     background-size: 100% 100%;
     background-position: center;
     background-repeat: no-repeat;
-    background-image: url('newui_arrow_right.png');
+    background-image: url('../image/newui_arrow_right.png');
 } */
 
 .qh-page-skin>.qh-hide-skin-button {

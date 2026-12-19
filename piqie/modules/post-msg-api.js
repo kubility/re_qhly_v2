@@ -53,7 +53,13 @@ export function createPostMsgApi(lib, game, _status) {
                     if (res.dynamic.localePath && playName.startsWith(res.dynamic.localePath)) {
                         playName = playName.substr(res.dynamic.localePath.length + 1, playName.length)
                     }
-                    game.playAudio("..", "extension", "千幻聆音/audio/effect", playName + ".mp3");
+                    // 原死路径 千幻聆音/audio/effect 从未存在；改为先检测十周年UI主音效路径，存在才播，避免404
+                    const audioPath = 'extension/十周年UI/assets/dynamic/' + playName + '.mp3'
+                    if (skinSwitch.qhly_checkFileExist) {
+                        skinSwitch.qhly_checkFileExist(audioPath, exists => {
+                            if (exists) game.playAudio("..", audioPath)
+                        })
+                    }
                 })
             },
 

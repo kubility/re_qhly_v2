@@ -213,7 +213,7 @@ window.qhly_import(function(lib, game, ui, get, ai, _status){
         var defaultButton = ui.create.div('.qh-avatar-default', shoushaButtons);
         var defaultButton2 = ui.create.div('.qh-avatar-default2', shoushaButtons);
         subView.ball.addEventListener(lib.config.touchscreen ? 'touchend' : 'click', function () {
-          game.playAudio('..', 'extension', '千幻聆音', 'theme/shousha', 'click');
+          game.playAudio('..', 'extension', '千幻聆音', 'assets', 'theme/shousha', 'click');
           var yuandengjie = game.qhly_getShoushajinjie(name);
           if (yuandengjie[0] == 4) return;
           if (lib.config.qhly_jianghun <= 0) alert("可用将魂不足，请完成对局增加将魂。（完成一局增加5w将魂，上限80w）")
@@ -226,7 +226,7 @@ window.qhly_import(function(lib, game, ui, get, ai, _status){
           game.saveConfig('qhly_shoushadengjie', lib.config['qhly_shoushadengjie']);
           game.saveConfig('qhly_jianghun', lib.config['qhly_jianghun']);
           setTimeout(function () {
-            game.playAudio('..', 'extension', '千幻聆音', 'theme/shousha', 'jinjie');
+            game.playAudio('..', 'extension', '千幻聆音', 'assets', 'theme/shousha', 'jinjie');
           }, 100);
           var meici = _status.qhly_shoushajinjie[yuandengjie[0]] / 100;
           function jinjie() {

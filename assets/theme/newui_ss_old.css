@@ -1001,7 +1001,7 @@ z-index: 32;
   padding-left: 2%;
   line-height: 1.4em;
   background-size: 100% 100%;
-  background-image: url('/shousha_old/chr_detail_skill_name_bg.png');
+  background-image: url('shousha_old/chr_detail_skill_name_bg.png');
 }
 
 .qh-skinchange-decade-big-dialog {
@@ -1056,7 +1056,7 @@ z-index: 32;
     background-size: 100% 100%;
     background-position: 100%;
     z-index: 41;
-    background-image: url('dc_autoskinborder.png');
+    background-image: url('decade/dc_autoskinborder.png');
 }
 
 .qh-skinchange-decade-big-autoskinitem {
@@ -1067,7 +1067,7 @@ z-index: 32;
     background-size: 100% 100%;
     background-position: 100%;
     z-index: 40;
-    background-image: url('dc_autoskinitem.png');
+    background-image: url('decade/dc_autoskinitem.png');
     transition: all 1s;
 }
 
@@ -1361,7 +1361,7 @@ z-index: 32;
     top: calc(14.65%);
     width: calc(14.05%);
     height: calc(9.13%);
-    background-image: url('newui_button_rq.png');
+    background-image: url('rq/newui_button_rq.png');
     background-size: 100% 100%;
     background-position: center;
     background-repeat: no-repeat;
@@ -1381,7 +1381,7 @@ z-index: 32;
     top: calc(14.65%);
     width: calc(14.05%);
     height: calc(9.13%);
-    background-image: url('newui_button_rq.png');
+    background-image: url('rq/newui_button_rq.png');
     background-size: 100% 100%;
     background-position: center;
     background-repeat: no-repeat;
@@ -1401,7 +1401,7 @@ z-index: 32;
     top: calc(14.65%);
     width: calc(14.05%);
     height: calc(9.13%);
-    background-image: url('newui_button_rq.png');
+    background-image: url('rq/newui_button_rq.png');
     background-size: 100% 100%;
     background-position: center;
     background-repeat: no-repeat;
@@ -1421,7 +1421,7 @@ z-index: 32;
     top: calc(14.65%);
     width: calc(14.05%);
     height: calc(9.13%);
-    background-image: url('newui_button_rq.png');
+    background-image: url('rq/newui_button_rq.png');
     background-size: 100% 100%;
     background-position: center;
     background-repeat: no-repeat;

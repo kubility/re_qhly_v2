@@ -20,11 +20,6 @@ export function createExtensionConfig(lib, game, skinSwitch) {
             "init": false,
             "intro": "将预览动态皮肤参数界面加入顶部菜单栏",
         },
-        "hideHuanFu": {
-            name: "隐藏更换动皮按钮",
-            "init": false,
-            "intro": "如果安装了千幻雷修,可以隐藏更换动皮按钮",
-        },
         'useDynamic': {
             name: "使用出框功能",
             "init": true,
@@ -34,11 +29,6 @@ export function createExtensionConfig(lib, game, skinSwitch) {
             name: "AI出框是否翻转X轴",
             "init": false,
             "intro": "AI在屏幕左侧(中央往左小于50%)出框是否翻转X轴, 也可以在动皮参数处添加参数控制单个动皮的出框翻转",
-        },
-        'cugDynamicBg': {
-            name: "是否裁剪动态背景",
-            "init": false,
-            "intro": "为了更好的适配动皮露头, 在待机处可以裁剪动态背景",
         },
         'genDynamicSkin': {
             name: "<div><button onclick='skinSwitch.genDynamicSkin()'>转换D动态参数(生成的新文件在扩展文件夹下)</button></div>",
@@ -53,11 +43,6 @@ export function createExtensionConfig(lib, game, skinSwitch) {
             name: "预览角色使用动皮",
             "init": true,
             "intro": "预览皮肤使用动皮",
-        },
-        'clickPlayerDynamic': {
-            name: "点击角色换肤",
-            "init": true,
-            "intro": "点击角色弹出换肤功能",
         },
         'showTopArc': {
             name: "显示顶部圆弧",
