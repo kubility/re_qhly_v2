@@ -635,6 +635,11 @@ export function registerSkinOperations() {
             }
           }
           if (!skin) {
+            // [修复] 切到静态皮肤（无动皮配置/djtoggle 禁用）时，必须先停掉旧动皮，
+            // 否则旧的动态 canvas 继续覆盖在静态图上，表现为“切不回静态皮”。
+            // 5.2.0.4 原版是先无条件 stopDynamic 再判空；重构时误把 stopDynamic 挪到
+            // 判空之后，导致该分支 return 时旧动皮残留。此处补回，对齐原版语义。
+            node.stopDynamic(bool1, bool2);
             if (bool2) {
               node.classList.remove('d-skin2');
             } else {

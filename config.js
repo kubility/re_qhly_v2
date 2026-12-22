@@ -194,7 +194,8 @@ export let CONFIG = {
         'dragon': '龙头',
         'common': '经典',
         'decade': '十周年',
-        'shousha': '手杀'
+        'shousha': '手杀',
+        'elysia': '爱莉希雅'
       },
       onclick: function (item) {
         game.saveConfig('extension_千幻聆音_qhly_smallwindowstyle', item);

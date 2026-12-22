@@ -1861,4 +1861,16 @@ export function registerSmallWindows(deps) {
         }
       }
     };
+
+    // 爱莉希雅样式小窗换肤：复用十周年小窗 DOM，仅给 dialog 追加 qh-elysia 标识类，
+    // 图片/布局差异由 extension.css 中 .qh-elysia 限定规则覆盖（对应 Elysia/xiaochuangkou 资源）。
+    game.qhly_open_small_elysia = function (name, from, ingame) {
+      if (!game.qhly_open_small_decade) return;
+      // decade 版内部有 _status.qhly_open 守卫：已有小窗打开时会静默 return，
+      // 此时若继续 querySelector 会误命中正在打开的其他小窗并错加 qh-elysia 类。
+      if (_status.qhly_open) return;
+      game.qhly_open_small_decade(name, from, ingame);
+      var dialog = document.querySelector('.qh-skinchange-background>.qh-skinchange-decade-dialog:not(.qh-elysia)');
+      if (dialog) dialog.classList.add('qh-elysia');
+    };
 }

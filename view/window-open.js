@@ -335,6 +335,10 @@ export function registerWindowOpen() {
         game.qhly_open_small_shousha(name, from, ingame);
         return;
       }
+      else if (lib.config.qhly_smallwindowstyle == 'elysia') {
+        game.qhly_open_small_elysia(name, from, ingame);
+        return;
+      }
       try {
         if (_status.qhly_open) return;
         _status.qhly_open = true;

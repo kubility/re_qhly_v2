@@ -1,3 +1,9 @@
+/* 爱莉希雅小窗点阵字体（仅 .qh-elysia 小窗的 font-family 使用） */
+@font-face {
+  font-family: 'WenQuanYi_Bitmap_Song-14px';
+  src: local('文泉驿点阵宋体14px'), url('assets/font/WenQuanYi_Bitmap_Song-14px.ttf');
+}
+
 .qh-not-replace {}
 
 .qh-must-replace {}
@@ -2031,3 +2037,123 @@
 }
 
 .qh-skinchange-decade-skin  .qhhp-wrap { right:-0.3px;}
+
+/* ==========================================================================
+ * 爱莉希雅小窗口换肤样式（.qh-elysia 限定，仅 qhly_open_small_elysia 打开时生效）
+ * qhly_open_small_elysia 复用十周年小窗 DOM 并给 dialog 追加 qh-elysia 类，
+ * 以下规则以该类覆盖 decade 基础样式，图片位于 assets/theme/Elysia/xiaochuangkou/。
+ * ========================================================================== */
+
+/* 小窗主框：尺寸/位置调整 + 爱莉希雅专属背景 + 字体 */
+.qh-skinchange-decade-dialog.qh-elysia {
+  width: 1000px;
+  left: 57%;
+  top: 48%;
+  font-family: 'WenQuanYi_Bitmap_Song-14px';
+  background-image: url('assets/theme/Elysia/xiaochuangkou/huanfuDg2.png');
+}
+
+/* 皮肤列表衬框：位置/尺寸调整 */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-cover {
+  width: 57%;
+  left: 2%;
+  top: 14%;
+  height: 87%;
+}
+
+/* 动态皮肤切换按钮：位置/层级 + 爱莉希雅专属图（top 沿用 decade 80%） */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-dynamicChange {
+  height: 33%;
+  z-index: 99;
+  bottom: -23%;
+  background-image: url('assets/theme/Elysia/xiaochuangkou/dongtai.png');
+}
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-dynamicChange.jing {
+  background-image: url('assets/theme/Elysia/xiaochuangkou/jingtai.png');
+}
+
+/* 默认皮肤项：尺寸/层级 + 选中态爱莉希雅专属图 */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-skin-default {
+  width: 138%;
+  height: 110%;
+  bottom: -11%;
+  z-index: 96;
+}
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-skin-default[data-sel=true] {
+  background-image: url('assets/theme/Elysia/xiaochuangkou/defaul2.png');
+}
+
+/* 皮肤品质标签：位置微调 */
+.qh-skinchange-decade-dialog.qh-elysia .qhly-skinQua-decade {
+  height: 28%;
+  top: 71%;
+}
+
+/* 皮肤名称竖排文字：尺寸/位置/配色（font-family 沿用 decade yuanli） */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-skin-text {
+  width: 18px;
+  font-size: 16px;
+  top: 42px;
+  left: 9px;
+  color: #fffcfc;
+  text-shadow: unset;
+}
+
+/* 皮肤头像：去圆角、加投影 */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-skin>.primary-avatar {
+  border-radius: unset;
+  box-shadow: 1px 1px 5px 0px rgb(100 9 9 / 39%);
+}
+
+/* 自动皮肤按钮：位置左移 */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-autoskin {
+  left: 32%;
+}
+
+/* 隐藏武将名 */
+.qh-skinchange-decade-dialog.qh-elysia .qhavatar-name {
+  display: none;
+}
+
+/* 血量框：整体重做（专属 frame.png 衬框），还原 decade 底色/边框 */
+.qh-skinchange-decade-dialog.qh-elysia .qhhp-wrap {
+  width: 52px;
+  height: 141px;
+  bottom: 46px;
+  right: 76.5px;
+  z-index: 83;
+  background-repeat: no-repeat;
+  background-position: 100% 100%;
+  background-size: 100% 100%;
+  background-image: url('assets/theme/Elysia/xiaochuangkou/frame.png');
+  background-color: unset;
+  border-style: none;
+}
+
+/* 势力字：位置微调，还原 text-shadow */
+.qh-skinchange-decade-dialog.qh-elysia .qhcamp-wrap>.qhcamp-name {
+  left: 5px;
+  top: -2%;
+  text-shadow: unset;
+}
+
+/* 隐藏左右切换箭头（含 visiable 态） */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-arrow,
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-arrow[data-visiable=true] {
+  display: none;
+}
+
+/* 隐藏技能语音放大按钮 */
+.qh-skinchange-decade-dialog.qh-elysia .qh-skinchange-decade-enlarge {
+  display: none;
+}
+
+/* 隐藏换将框底衬 */
+.qh-skinchange-decade-dialog.qh-elysia .qhcamp-back {
+  display: none;
+}
+
+/* 隐藏武将等级边框 */
+.qh-skinchange-decade-dialog.qh-elysia .qhcamp-wrap>.qhcamp-border {
+  display: none;
+}
