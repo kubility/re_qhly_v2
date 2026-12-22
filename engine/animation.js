@@ -1,6 +1,15 @@
 'use strict';
 var newDuilib;
 (function(newDuilib){
+	// [卡皮治理] 统一 dpr 上限。真机实测 devicePixelRatio≈2.975、documentZoom=0.7，
+	// 原始算式 2.975*0.7=2.08 未按预期封顶，导致 canvas 按 2x+ 分辨率渲染、像素量翻倍，
+	// 手机端动皮卡顿。这里封顶 1.5（像素量降到约 1/2）；嫌糊/仍卡可改这一个常量。
+	// 与 player/dynamic-player.js 的 QHLY_DPR_CAP 保持一致：装皮肤切换时走本文件老 DynamicPlayer，
+	// 未装时走 dynamic-player.js 的新类，两条路径都要封顶。
+	var QHLY_DPR_CAP = 1.5;
+	function qhly_calcDpr() {
+		return Math.min(Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1), QHLY_DPR_CAP);
+	}
 	
 	newDuilib.throttle = function (func, timeout, context) {
 		var args;
@@ -491,23 +500,10 @@ var newDuilib;
 				gl.isWebgl2 = true;
 			}
 			
-			if (gl) {
-				// 定义了spine动画的相关上下文, 都是后面渲染动画需要的内容, 文档可以参考官方后面的文档, 当前的文档找不到了, 只能找到ts版本的了.
-				// https://github.com/EsotericSoftware/spine-runtimes/blob/726ad4ddbe5c9c8b386b495692c2f55c2039d15d/spine-ts/spine-webgl/example/index.html#L64
-				this.spine = {
-					shader: spine.webgl.Shader.newTwoColoredTextured(gl),
-					batcher: new spine.webgl.PolygonBatcher(gl),
-					skeletonRenderer: new spine.webgl.SkeletonRenderer(gl),
-					assetManager: new spine.webgl.AssetManager(gl, pathPrefix),
-					assets: {},
-					skeletons: [],
-				}
-			} else {
-				this.spine = { assets: {} };
-				console.error('当前设备不支持 WebGL.');
-			}
-			
-			this.gl = gl;
+			// [自愈] 保存 pathPrefix，供 contextrestored 重建 assetManager 时使用。
+			this._qhlyPathPrefix = pathPrefix;
+			this._qlyContextLost = false;
+			this._initGLCore(gl);
 			this.canvas = canvas;
 			this.$canvas = canvas;
 			this.frameTime = undefined;
@@ -545,7 +541,10 @@ var newDuilib;
 				this.canvas.width = canvas.clientWidth;
 				this.canvas.height = canvas.clientHeight;
 			}
-			
+
+			// [自愈] 注册 WebGL 上下文丢失/恢复监听（worker 内 offscreen canvas 同样生效）。
+			this._bindContextEvents();
+
 			this.check = function () {
 				if (!this.gl) {
 					function empty(){};
@@ -611,6 +610,72 @@ var newDuilib;
 			return this.spine.assets[filename] != undefined;
 		};
 		
+		// [自愈] 重建 WebGL 核心资源。contextlost 后 GL 对象上的 shader/batcher/renderer/
+		// assetManager 全部失效，restored 后必须用同一个 canvas 的上下文重新创建，
+		// 并清空 assets/skeletons 缓存（旧纹理已失效，需重新 loadSpine）。
+		AnimationPlayer.prototype._initGLCore = function (gl) {
+			if (gl) {
+				this.spine = {
+					shader: spine.webgl.Shader.newTwoColoredTextured(gl),
+					batcher: new spine.webgl.PolygonBatcher(gl),
+					skeletonRenderer: new spine.webgl.SkeletonRenderer(gl),
+					assetManager: new spine.webgl.AssetManager(gl, this._qhlyPathPrefix),
+					assets: {},
+					skeletons: [],
+				};
+			} else {
+				this.spine = { assets: {} };
+				console.error('当前设备不支持 WebGL.');
+			}
+			this.gl = gl;
+		};
+
+		// [自愈] WebGL 上下文丢失/恢复监听。worker 里 offscreen canvas 同样派发这两个事件。
+		// lost 时 preventDefault 让浏览器允许恢复，停渲染循环，并通知主线程回退静态图；
+		// restored 时重建 GL 资源 + 停掉旧 node，通知主线程重播当前皮肤。
+		AnimationPlayer.prototype._bindContextEvents = function () {
+			// 自愈消息只在 worker(offscreen) 路径有意义：主线程路径没有 rendererOnMessage
+			// 监听 worker 消息，绑了也发不出去，还可能误 preventDefault 干扰原生恢复。
+			if (!this.offscreen) return;
+			var _this = this;
+			var canvas = this.canvas;
+			if (!canvas || !canvas.addEventListener || this._qlyCtxBound) return;
+			this._qlyCtxBound = true;
+			// worker 里 self 是 WorkerGlobalScope，postMessage(msg) 单参数即可发往主线程。
+			// 切勿用局部别名 self 指向实例——那会遮蔽全局 self 导致消息发不出去。
+			var _post = function (type) {
+				try { self.postMessage({ id: _this.id, type: type }); } catch (err) {}
+			};
+			canvas.addEventListener('webglcontextlost', function (e) {
+				if (e && e.preventDefault) e.preventDefault();
+				_this._qlyContextLost = true;
+				if (_this.requestId != null) {
+					try {
+						if (typeof cancelAnimationFrame === 'function') cancelAnimationFrame(_this.requestId);
+					} catch (err) {}
+					_this.requestId = void 0;
+				}
+				_this.running = false;
+				_post('contextLost');
+			}, false);
+			canvas.addEventListener('webglcontextrestored', function (e) {
+				if (!_this._qlyContextLost) return;
+				_this._qlyContextLost = false;
+				try {
+					var gl = canvas.getContext('webgl2') || canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+					if (gl && gl.isWebgl2 !== true && _this.gl && _this.gl.isWebgl2) gl.isWebgl2 = true;
+					_this._initGLCore(gl);
+					_this.resized = false;
+					_this.frameTime = void 0;
+					_this.nodes = [];
+					_post('contextRestored');
+					console.log('[千幻聆音] WebGL 上下文已恢复,等待重播动皮.');
+				} catch (err) {
+					console.error('[千幻聆音] WebGL 上下文恢复失败:', err);
+				}
+			}, false);
+		};
+
 		AnimationPlayer.prototype.loadSpine = function (filename, skelType, onload, onerror) {
 			skelType = skelType == undefined ? 'skel' : skelType.toLowerCase();
 			var thisAnim = this;
@@ -915,7 +980,7 @@ var newDuilib;
 			if (!this.resized) {
 				var dpr = 1;
 				if (this.dprAdaptive == true)
-					dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1);
+					dpr = qhly_calcDpr();
 				
 				canvas.elementHeight = canvas.clientHeight;
 				canvas.elementWidth = canvas.clientWidth;
@@ -943,7 +1008,7 @@ var newDuilib;
 				if (offscreen)
 					dpr = this.dpr != undefined ? this.dpr : 1;
 				else
-					dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1);
+					dpr = qhly_calcDpr();
 			}
 			var delta = timestamp - ((this.frameTime == undefined) ? timestamp : this.frameTime);
 			this.frameTime = timestamp;
@@ -1200,7 +1265,7 @@ var newDuilib;
 						id: this.id,  // 当前对象id
 						canvas: canvas,
 						pathPrefix: pathPrefix,
-						dpr: Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1),
+						dpr: qhly_calcDpr(),
 						modifyQhlxPreview: skinSwitch.lib.config[skinSwitch.configKey.modifyQhlxPreview]
 					}, [canvas]);
 					
@@ -1255,7 +1320,7 @@ var newDuilib;
 			if (this.offscreen) {
 				if (!this.initialized) {
 					this.initialized = true;
-					this.dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1);
+					this.dpr = qhly_calcDpr();
 					this.height = this.canvas.clientHeight;
 					this.width = this.canvas.clientWidth;
 				}
@@ -1331,7 +1396,7 @@ var newDuilib;
 				return;
 			}
 			
-			this.dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1);
+			this.dpr = qhly_calcDpr();
 			if (force === false)
 				return;
 			

@@ -327,9 +327,9 @@ export function createPostMsgApi(lib, game, _status) {
                     var isCurrent = (primary && primary.id === curId) || (deputy && deputy.id === curId)
                     if (!isCurrent) return
                 }
-                skinSwitch.rendererOnMessage.addListener(player, 'logMessage', function (data) {
-                    console.log('dyWorker', data)
-                })
+                // [修复] 原此处的 logMessage 监听(仅 console.log)已移到 chukuangPlayerInit 开头，
+                // 因为它必须在加载失败(无 loadFinish→不进 startPlay)时也能收到。
+                // 且 addListener 同 id+type 后者覆盖前者，留着会把失败回退回调覆盖掉。
 
                 player.dynamic.renderer.postMessage({
                     message: 'StartPlay',

@@ -15,6 +15,16 @@ import { lib } from '../core/context.js';
 
 export function createDynamicPlayer() {
   return ((function () {
+      // [修复] 卡皮治理：限制动皮渲染 dpr 上限。手机 devicePixelRatio 普遍为 3，
+      // 原值直接按 3x 开 canvas，像素量 9 倍，1 个 worker 挂 4 个动皮时大纹理上传会
+      // 把整条渲染循环拖慢（表现为"还在动但隔很久动一次"）。这里降到 1.5x 上限，
+      // 像素量降到 1/4；注意这是降"渲染分辨率"，不是纹理降采样，与之前回退的方案不同。
+      // 如真机仍卡可下调到 1.25，嫌糊可上调到 2，只改这一个常量。
+      var QHLY_DPR_CAP = 1.5;
+      function qhly_calcDpr() {
+        return Math.min(Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1), QHLY_DPR_CAP);
+      }
+
       function DynamicPlayer(pathPrefix) {
         this.id = newDuilib.BUILT_ID++;
         this.dpr = 1;
@@ -28,8 +38,20 @@ export function createDynamicPlayer() {
           var workers = newDuilib.DynamicWorkers;
           for (var i = 0; i < workers.length; i++) {
             if (workers[i] == undefined) {
-              workers[i] = new Worker(lib.qhly_path + '/engine/data/dw.js');
-              workers[i].capacity = 0;
+              var w = new Worker(lib.qhly_path + '/engine/data/dw.js');
+              w.capacity = 0;
+              // [自愈] worker 进程级崩溃兜底：terminate 坏 worker + 置空槽位，
+              // 让下一次动皮初始化自动用新 worker。重播由 contextLost 消息链路触发
+              // （worker 失效前通常先发 contextLost），避免在这里做复杂的同步重建引入时序问题。
+              w.onerror = function (ev) {
+                try {
+                  console.error('[千幻聆音] 动皮 worker 崩溃,已隔离并等待重建:', ev && ev.message);
+                  var idx = newDuilib.DynamicWorkers.indexOf(w);
+                  if (idx >= 0) newDuilib.DynamicWorkers[idx] = undefined;
+                  w.terminate();
+                } catch (e) {}
+              };
+              workers[i] = w;
             } else if (workers[i].capacity >= 4) {
               continue;
             }
@@ -89,7 +111,7 @@ export function createDynamicPlayer() {
         if (this.offscreen) {
           if (!this.initialized) {
             this.initialized = true;
-            this.dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1);
+            this.dpr = qhly_calcDpr();
             this.height = this.canvas.clientHeight;
             this.width = this.canvas.clientWidth;
           }
@@ -170,7 +192,7 @@ export function createDynamicPlayer() {
           return;
         }
 
-        this.dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1);
+        this.dpr = qhly_calcDpr();
         if (force === false)
           return;
 

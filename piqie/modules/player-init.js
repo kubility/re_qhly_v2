@@ -9,6 +9,56 @@ export function createPlayerInitMethods(lib, game, get, skinSwitch) {
                 skinSwitch.postMsgApi.startPlay(player, data)
             })
 
+            // [修复] 动皮资源加载失败回退静态立绘：worker 的 loadSpine 失败只发 logMessage，
+            // 不会走 loadFinish→startPlay。原 logMessage 监听藏在 startPlay 内部，失败时
+            // 根本没注册 → 失败消息无人接收 → 空画布/卡住。这里提到与 loadFinish 并列，
+            // 失败时用 playParams.background 恢复静态占位图（对齐 5.2.0.4 的回退语义）。
+            // [自愈] 把"回退静态立绘"抽成局部函数，加载失败与上下文丢失共用同一兜底。
+            var qhly_fallbackStatic = function () {
+                if (!player.$dynamicWrap) return
+                var bg = playParams && playParams.background
+                player.$dynamicWrap.style.backgroundImage = bg
+                    ? 'url("' + lib.assetURL + 'extension/十周年UI/assets/dynamic/' + bg + '")'
+                    : 'url("' + lib.assetURL + 'extension/千幻聆音/assets/image/card/card.png")'
+            }
+
+            skinSwitch.rendererOnMessage.addListener(player, 'logMessage', function (data) {
+                if (!player.$dynamicWrap) return
+                var msg = data && data.msg
+                var errMsg = msg && msg.errMsg
+                if (!errMsg) return
+                console.warn('[千幻聆音] 动皮资源加载失败,已回退静态立绘:', errMsg)
+                qhly_fallbackStatic()
+            })
+
+            // [自愈] WebGL 上下文丢失：worker 已停止渲染并清掉失效节点，
+            // 主线程这里先盖静态立绘，避免自愈等待期出现白屏/空画布。
+            skinSwitch.rendererOnMessage.addListener(player, 'contextLost', function (data) {
+                console.warn('[千幻聆音] WebGL 上下文丢失,临时回退静态立绘,等待恢复:', data && data.id)
+                qhly_fallbackStatic()
+            })
+
+            // [自愈] WebGL 上下文恢复：worker 已重建 GL 资源，这里用当前皮肤参数重播动皮。
+            // 优先用 player.dynamic.primary/deputy 上缓存的 sprite（含 x/scale/action 等运行时参数），
+            // 没有则退回 playParams；重播走 playDynamic，与首次加载同链路。
+            skinSwitch.rendererOnMessage.addListener(player, 'contextRestored', function (data) {
+                if (!player.dynamic || !player.isAlive || !player.isAlive()) return
+                var sprite = isPrimary ? player.dynamic.primary : player.dynamic.deputy
+                var replay = sprite || playParams
+                if (!replay) return
+                console.log('[千幻聆音] WebGL 上下文恢复,重播动皮:', replay.name || (data && data.id))
+                try {
+                    player.playDynamic(replay, !isPrimary)
+                    // 出框 worker 的音频/初始化链路一并重建，避免恢复后无声。
+                    if (game.qhly_hasExtension('皮肤切换') && window.skinSwitch && lib.config[window.skinSwitch.configKey.useDynamic]) {
+                        skinSwitch.chukuangPlayerInit(player, isPrimary, replay)
+                    }
+                } catch (e) {
+                    console.error('[千幻聆音] 上下文恢复后重播失败:', e)
+                    qhly_fallbackStatic()
+                }
+            })
+
             let isPlayer = get.itemtype(player) === 'player'
 
             if (!(isPlayer || [...player.classList].includes('qh-shousha-big-avatar') || player.getElementsByClassName('qhdynamic-decade-big-wrap').length || player.getElementsByClassName('qhdynamic-big-wrap').length)) {
