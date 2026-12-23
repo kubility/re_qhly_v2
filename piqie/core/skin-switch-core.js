@@ -54,8 +54,19 @@ export function createSkinSwitchCore(lib, game, ui, get) {
             size.width = body.clientWidth
             return size;
         },
+        // [卡皮治理] 音效存在性检查结果按路径缓存：每次出框原本要同步检查 3~4 个 mp3，
+        // 密集战斗时反复触发文件 IO 阻塞主线程；同一会话内文件集合基本不变，缓存收益明显。
         qhly_checkFileExist: function (path, callback) {
-            game.checkFile(path, (result) => callback(result === 0 || result === 1));
+            if (!this._qhlyFileExistCache) this._qhlyFileExistCache = new Map();
+            if (this._qhlyFileExistCache.has(path)) {
+                if (callback) callback(this._qhlyFileExistCache.get(path));
+                return;
+            }
+            game.checkFile(path, (result) => {
+                const exists = result === 0 || result === 1;
+                this._qhlyFileExistCache.set(path, exists);
+                if (callback) callback(exists);
+            });
         },
         checkFilesExistAndReturnOne: function (paths, callback) {
             let tryCheck = (index) => {

@@ -1,4 +1,6 @@
 // qhly_open_small 模块 - 千幻聆音小窗皮肤切换功能
+import { qhlyCalcDpr } from '../../core/dpr.js';
+
 export function createQhlyOpenSmallMethods(lib, game, ui, _status, skinSwitch) {
     return {
         qhly_open_small: function (name, player, isPrimary) {
@@ -57,7 +59,7 @@ export function createQhlyOpenSmallMethods(lib, game, ui, _status, skinSwitch) {
             let skinCanvas = am.canvas
             d.appendChild(skinCanvas)
             let coverSize = cover.getBoundingClientRect()
-            am.updateSpineAll({ width: coverSize.width, height: coverSize.height, dpr: Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1) })
+            am.updateSpineAll({ width: coverSize.width, height: coverSize.height, dpr: qhlyCalcDpr() })
 
             let viewState = {
                 offset: 0,

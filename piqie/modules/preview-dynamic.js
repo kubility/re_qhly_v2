@@ -1,4 +1,5 @@
 import { triggerConstant } from '../linmuxi.js';
+import { qhlyCalcDpr } from '../../core/dpr.js';
 export function createPreviewDynamicMethods(lib, game, ui, skinSwitch) {
     return {
         previewDynamic: function () {
@@ -1099,7 +1100,7 @@ export function createPreviewDynamicMethods(lib, game, ui, skinSwitch) {
             let py = document.getElementById('posY')
             let canvasSize = canvas.getBoundingClientRect()
 
-            let dpr = Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1)
+            let dpr = qhlyCalcDpr()
             canvas.width = dpr * skinSwitch.bodySize().width
             canvas.height = dpr * skinSwitch.bodySize().height
             let x = 0.65 * canvasSize.width
@@ -1520,7 +1521,7 @@ export function createPreviewDynamicMethods(lib, game, ui, skinSwitch) {
                         dy.update({
                             width: decadeUI.get.bodySize().width,
                             height: decadeUI.get.bodySize().height,
-                            dpr: Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1),
+                            dpr: qhlyCalcDpr(),
                         })
                     }
 

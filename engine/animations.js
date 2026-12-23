@@ -1,6 +1,81 @@
 'use strict';
 
-const fps = null
+// [卡皮治理] 手机 WebView 30fps 足够，避免多个 spine 版本播放器全速空转
+const fps = 30
+const QHLY_FRAME_INTERVAL = 1000 / fps
+const QHLY_MAX_DELTA = 66           // 帧间隔上限(ms)，卡顿后骨骼不跳大步
+const QHLY_MAX_CACHED_SKINS = 12    // 每个播放器保留的闲置骨骼套数上限
+const QHLY_PRUNE_INTERVAL = 300     // 约 10 秒做一次闲置骨骼淘汰
+const QHLY_FRAME_ACTIVE = 1         // requestId 活动占位；真实 rAF id 由调度器统一保管
+const QHLY_FRAME_LOOPS = new Map()  // canvas -> { rafId, players, tick }
+
+// [卡皮治理] 同一 canvas 上多个 spine 版本播放器共享一条 rAF，并在调度层统一 30fps 限帧。
+// 关键：同 canvas 的多版本播放器必须同帧渲染。若各自独立限帧，A 渲染的帧会被 B 渲染时
+// clear 掉、B 渲染的帧又会被 A clear 掉，表现为画面闪烁/某一版本整帧消失。
+function qhly_scheduleFrame(owner) {
+    if (!owner || !owner.canvas) return
+    if (owner.requestId == null) owner.requestId = QHLY_FRAME_ACTIVE
+    const canvas = owner.canvas
+    let loop = QHLY_FRAME_LOOPS.get(canvas)
+    if (!loop) {
+        loop = { rafId: null, players: new Set(), lastTime: 0, pruneTick: 0, tick: null }
+        loop.tick = function (time) {
+            loop.rafId = null
+            const list = Array.from(loop.players)
+            if (time - loop.lastTime >= QHLY_FRAME_INTERVAL) {
+                loop.lastTime = time
+                // 每帧重置共享 gl 的清屏归属：本帧第一个渲染的版本负责 clear，其余叠加绘制
+                for (let i = 0; i < list.length; i++) {
+                    const p = list[i]
+                    if (p.requestId != null && p.gl) p.gl.renderAni = null
+                }
+                for (let i = 0; i < list.length; i++) {
+                    const p = list[i]
+                    if (p.requestId != null) {
+                        p._lastTime = time
+                        p.render(time)
+                    }
+                }
+                // [显存治理] 持续对局中 nodes 通常不为空，原来的「仅 nodes 清空时淘汰」
+                // 永远不会触发，换肤多次后 GL 纹理只增不减；此处按帧低频淘汰。
+                if (++loop.pruneTick >= QHLY_PRUNE_INTERVAL) {
+                    loop.pruneTick = 0
+                    for (let i = 0; i < list.length; i++) {
+                        if (list[i].requestId != null && typeof list[i].pruneUnusedSpines === 'function') {
+                            list[i].pruneUnusedSpines()
+                        }
+                    }
+                }
+            }
+            if (loop.rafId == null) {
+                for (let i = 0; i < list.length; i++) {
+                    if (list[i].requestId != null) {
+                        loop.rafId = requestAnimationFrame(loop.tick)
+                        return
+                    }
+                }
+                loop.players.clear()
+                QHLY_FRAME_LOOPS.delete(canvas)
+            }
+        }
+        QHLY_FRAME_LOOPS.set(canvas, loop)
+    }
+    loop.players.add(owner)
+    if (loop.rafId != null) return
+    loop.rafId = requestAnimationFrame(loop.tick)
+}
+
+// [卡皮治理] 全扩展统一的渲染分辨率上限，与 engine/animation.js、core/dpr.js 保持一致。
+// 本文件既在 worker 内 importScripts，也在主线程加载，故以 self 兜底并避免 NaN。
+const QHLY_DPR_CAP = 1.5
+function qhly_calcDpr() {
+    if (typeof self !== 'undefined' && typeof self.qhly_calcDpr === 'function' && self.qhly_calcDpr !== qhly_calcDpr) {
+        return self.qhly_calcDpr()
+    }
+    const scope = typeof self !== 'undefined' ? self : window
+    const cap = typeof self !== 'undefined' && typeof self.QHLY_DPR_CAP === 'number' ? self.QHLY_DPR_CAP : QHLY_DPR_CAP
+    return Math.min(Math.max((scope.devicePixelRatio || 1) * (scope.documentZoom || 1), 1), cap)
+}
 
 if (self.spine_4_2 && self.spine) {
     // 给4.0的mvp添加新的方法.
@@ -596,11 +671,11 @@ class BaseAnimation {
             },
             useMipMaps: {
                 get:function(){
-                    if (!gl) return;
+                    if (!this.gl) return;
                     return this.gl.useMipMaps;
                 },
                 set:function(value){
-                    if (!gl) return;
+                    if (!this.gl) return;
                     this.gl.useMipMaps = value;
                 },
             }
@@ -608,15 +683,9 @@ class BaseAnimation {
     }
 
     newFpsRender(time) {
-        if (this._fps && time - this._lastTime < 1000 / this._fps) {
-            // console.log('返回')
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this))
-            return
-        }
-        // let realFPS = 1000 / (time - this._lastTime)
-        // console.log('real fps', realFPS, this._fps)
-        this.render(time)
+        // 限帧已上移到 QHLY_FRAME_LOOPS 统一处理，保证同 canvas 多版本同步渲染
         this._lastTime = time
+        this.render(time)
     }
 
     hasSpine(filename) {
@@ -624,13 +693,76 @@ class BaseAnimation {
     };
 
     removeSpine(filename, skelType) {
-        // 移除已经加载好的spine资源, 节省内存
-        if (this.hasSpine(filename)) {
-            for (let suffix of ['.png', '.atlas', '.' + skelType]) {
-                this.spine.assetManager.remove(filename + suffix)
+        // 移除已经加载好的spine资源, 释放 GL 纹理, 节省显存
+        if (!this.hasSpine(filename)) return
+        const asset = this.spine.assets[filename]
+        if (asset && asset.ready === false) return  // 正在异步加载，不能中途删
+        const am = this.spine.assetManager
+        const prefix = (am && am.pathPrefix) || ''
+        // path 为相对 assetManager.pathPrefix 的路径（已包含骨骼所在子目录前缀）
+        const releaseAsset = (path) => {
+            if (!am || !am.assets || !path) return
+            const full = prefix + path
+            const key = (am.assets[full] != null) ? full : (am.assets[path] != null ? path : null)
+            if (key == null) return
+            const item = am.assets[key]
+            // AssetManager.remove 会自行拼 pathPrefix；只有命中带前缀键时才能走 remove，
+            // 否则会删错 key 造成纹理泄漏。无前缀键或旧版无 remove 时按实际 key 直接释放。
+            if (typeof am.remove === 'function' && key === full) {
+                am.remove(path)
+            } else {
+                if (item && typeof item.dispose === 'function') {
+                    try { item.dispose(); } catch (e) {}
+                }
+                am.assets[key] = null
+                if (am.assetsRefCount) delete am.assetsRefCount[key]
+                if (am.assetsLoaded) delete am.assetsLoaded[key]
             }
-            delete this.spine.assets[filename]
         }
+        // 纹理页名通常与骨骼名不同（如 role_a.png / role_b.png），
+        // 必须按 atlas 实际页名删除，否则换肤多次后 GL 纹理只增不减、显存爆掉。
+        const atlas = asset && asset.skelRawData && asset.skelRawData.attachmentLoader && asset.skelRawData.attachmentLoader.atlas
+        let pages = []
+        if (asset && asset.pages && asset.pages.length) {
+            pages = asset.pages
+        } else if (atlas && Array.isArray(atlas.pages)) {
+            const slash = filename.lastIndexOf('/')
+            const dir = slash >= 0 ? filename.slice(0, slash + 1) : ''
+            for (const p of atlas.pages) {
+                if (!p || !p.name) continue
+                if (pages.indexOf(p.name) < 0) pages.push(p.name)
+                const withDir = dir + p.name
+                if (pages.indexOf(withDir) < 0) pages.push(withDir)
+            }
+        }
+        for (const page of pages) releaseAsset(page)
+        // 全后缀尝试：不同皮肤可能用 .skel 或 .json 骨骼，按实际存在的键删除，避免漏删纹理
+        const suffixes = ['.png', '.atlas', '.skel', '.json']
+        if (skelType && suffixes.indexOf('.' + skelType) < 0) suffixes.push('.' + skelType)
+        for (let suffix of suffixes) {
+            releaseAsset(filename + suffix)
+        }
+        delete this.spine.assets[filename]
+        const skeletons = this.spine.skeletons
+        if (skeletons) {
+            for (let i = skeletons.length - 1; i >= 0; i--) {
+                if (skeletons[i] && skeletons[i].name === filename) skeletons.splice(i, 1)
+            }
+        }
+    }
+
+    // [资源回收] 播放器空闲时按加载顺序淘汰闲置骨骼，防止换肤多次后 GL 纹理只增不减。
+    // 保留最近 12 套，避免刚切走又切回时反复重新下载与上传。
+    pruneUnusedSpines() {
+        const assets = this.spine && this.spine.assets
+        if (!assets || !this.spine.assetManager) return
+        const active = new Set()
+        for (const node of this.nodes) {
+            if (node && node.skeleton && node.skeleton.name) active.add(node.skeleton.name)
+        }
+        const idle = Object.keys(assets).filter(n => assets[n] != null && assets[n].ready !== false && !active.has(n))
+        const drop = idle.length - QHLY_MAX_CACHED_SKINS
+        for (let i = 0; i < drop; i++) this.removeSpine(idle[i])
     }
 
     loopSpine(sprite, position) {
@@ -915,6 +1047,7 @@ class Animation3_6 extends BaseAnimation {
             loaded: 0,
             errors: 0,
             toLoad: 2,
+            pages: [],  // [显存治理] 记录 atlas 实际引用的纹理页名，供 removeSpine 精准释放
             onerror:function(path, msg){
                 var _this = reader;
                 _this.toLoad--;
@@ -933,7 +1066,7 @@ class Animation3_6 extends BaseAnimation {
                         console.error('loadSpine: [' + _this.filename + '] 加载失败.');
                         if (_this.onfailed) _this.onfailed();
                     } else {
-                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType };
+                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType, pages: _this.pages || [] };
                         if (_this.onsuccess) _this.onsuccess();
                     }
                 }
@@ -962,6 +1095,7 @@ class Animation3_6 extends BaseAnimation {
                     } else if (!imageName) {
                         imageName = line;
                         _this.toLoad++;
+                        if (_this.pages) _this.pages.push(prefix + imageName);
                         thisAnim.spine.assetManager.loadTexture(prefix + imageName,
                             _this.onload, _this.onerror);
                     } else {
@@ -1035,7 +1169,12 @@ class Animation3_6 extends BaseAnimation {
             spineAssets[filename].ready = true;
         }
 
-        var data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType), toLoadActions);
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用：换肤/出框/重播时不再重复解析 .skel/.json，
+        // 每个 Skeleton 实例仍各自 new，避免动画状态互相污染（Spine 官方推荐用法）。
+        // 若调用方传了 toLoadActions（按需只解析部分动画），不得污染完整缓存。
+        var data = toLoadActions
+            ? skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType), toLoadActions)
+            : (asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType))));
         skeleton = new spine.Skeleton(data);
 
         // 为骨骼添加名字
@@ -1114,7 +1253,7 @@ class Animation3_6 extends BaseAnimation {
         if (this.requestId == null) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -1146,9 +1285,10 @@ class Animation3_6 extends BaseAnimation {
             if (offscreen)
                 dpr = this.dpr != null ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         var delta = timestamp - ((this.frameTime == null) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
         var erase = true;
         var resize = !this.resized || canvas.width == 0 || canvas.height == 0;
@@ -1210,6 +1350,7 @@ class Animation3_6 extends BaseAnimation {
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
         
@@ -1275,6 +1416,22 @@ class Animation3_6 extends BaseAnimation {
             skeleton.opacity = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -1310,7 +1467,7 @@ class Animation3_6 extends BaseAnimation {
 
         gl.disable(gl.SCISSOR_TEST);
 
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 }
 
@@ -1487,7 +1644,8 @@ class Animation4_0 extends BaseAnimation{
             spineAssets[filename].ready = true;
         }
 
-        let data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType));
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用，消除换肤/出框时的重复二进制解析
+        let data = asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType)));
         skeleton = new spine_4.Skeleton(data)
 
         // 为骨骼添加名字
@@ -1565,7 +1723,7 @@ class Animation4_0 extends BaseAnimation{
         if (this.requestId == undefined) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -1597,9 +1755,10 @@ class Animation4_0 extends BaseAnimation{
             if (offscreen)
                 dpr = this.dpr !== undefined ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         let delta = timestamp - ((this.frameTime == undefined) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
 
         let erase = true;
@@ -1658,6 +1817,7 @@ class Animation4_0 extends BaseAnimation{
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
 
@@ -1716,6 +1876,22 @@ class Animation4_0 extends BaseAnimation{
 
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -1753,7 +1929,7 @@ class Animation4_0 extends BaseAnimation{
         }
 
         gl.disable(gl.SCISSOR_TEST);
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 
 }
@@ -1932,7 +2108,8 @@ class Animation4_1 extends BaseAnimation{
             spineAssets[filename].ready = true;
         }
 
-        let data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType));
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用，消除换肤/出框时的重复二进制解析
+        let data = asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType)));
         skeleton = new this.spineLib.Skeleton(data)
 
         // 为骨骼添加名字
@@ -2010,7 +2187,7 @@ class Animation4_1 extends BaseAnimation{
         if (this.requestId == undefined) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -2042,9 +2219,10 @@ class Animation4_1 extends BaseAnimation{
             if (offscreen)
                 dpr = this.dpr !== undefined ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         let delta = timestamp - ((this.frameTime == undefined) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
 
         let erase = true;
@@ -2103,6 +2281,7 @@ class Animation4_1 extends BaseAnimation{
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
 
@@ -2161,6 +2340,22 @@ class Animation4_1 extends BaseAnimation{
 
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -2198,7 +2393,7 @@ class Animation4_1 extends BaseAnimation{
         }
 
         gl.disable(gl.SCISSOR_TEST);
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 
 }
@@ -2377,7 +2572,8 @@ class Animation4_2 extends BaseAnimation{
             spineAssets[filename].ready = true;
         }
 
-        let data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType));
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用，消除换肤/出框时的重复二进制解析
+        let data = asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType)));
         skeleton = new this.spineLib.Skeleton(data)
 
         // 为骨骼添加名字
@@ -2455,7 +2651,7 @@ class Animation4_2 extends BaseAnimation{
         if (this.requestId == undefined) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -2487,9 +2683,10 @@ class Animation4_2 extends BaseAnimation{
             if (offscreen)
                 dpr = this.dpr !== undefined ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         let delta = timestamp - ((this.frameTime == undefined) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
 
         let erase = true;
@@ -2548,6 +2745,7 @@ class Animation4_2 extends BaseAnimation{
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
 
@@ -2606,6 +2804,22 @@ class Animation4_2 extends BaseAnimation{
 
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -2643,7 +2857,7 @@ class Animation4_2 extends BaseAnimation{
         }
 
         gl.disable(gl.SCISSOR_TEST);
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 
 }
@@ -2733,6 +2947,7 @@ class Animation3_8 extends BaseAnimation {
             loaded: 0,
             errors: 0,
             toLoad: 2,
+            pages: [],  // [显存治理] 记录 atlas 实际引用的纹理页名，供 removeSpine 精准释放
             onerror:function(path, msg){
                 var _this = reader;
                 _this.toLoad--;
@@ -2751,7 +2966,7 @@ class Animation3_8 extends BaseAnimation {
                         console.error('loadSpine: [' + _this.filename + '] 加载失败.');
                         if (_this.onfailed) _this.onfailed();
                     } else {
-                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType };
+                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType, pages: _this.pages || [] };
                         if (_this.onsuccess) _this.onsuccess();
                     }
                 }
@@ -2780,6 +2995,7 @@ class Animation3_8 extends BaseAnimation {
                     } else if (!imageName) {
                         imageName = line;
                         _this.toLoad++;
+                        if (_this.pages) _this.pages.push(prefix + imageName);
                         thisAnim.spine.assetManager.loadTexture(prefix + imageName,
                             _this.onload, _this.onerror);
                     } else {
@@ -2853,7 +3069,8 @@ class Animation3_8 extends BaseAnimation {
             spineAssets[filename].ready = true;
         }
 
-        var data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType));
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用，消除换肤/出框时的重复二进制解析
+        var data = asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType)));
         skeleton = new spine3_8.Skeleton(data);
 
         // 为骨骼添加名字
@@ -2942,7 +3159,7 @@ class Animation3_8 extends BaseAnimation {
         if (this.requestId == null) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -2974,9 +3191,10 @@ class Animation3_8 extends BaseAnimation {
             if (offscreen)
                 dpr = this.dpr != null ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         var delta = timestamp - ((this.frameTime == null) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
         var erase = true;
         var resize = !this.resized || canvas.width == 0 || canvas.height == 0;
@@ -3034,6 +3252,7 @@ class Animation3_8 extends BaseAnimation {
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
 
@@ -3093,6 +3312,22 @@ class Animation3_8 extends BaseAnimation {
 
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -3129,7 +3364,7 @@ class Animation3_8 extends BaseAnimation {
 
         gl.disable(gl.SCISSOR_TEST);
 
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 }
 
@@ -3219,6 +3454,7 @@ class Animation3_5_35 extends BaseAnimation {
             loaded: 0,
             errors: 0,
             toLoad: 2,
+            pages: [],  // [显存治理] 记录 atlas 实际引用的纹理页名，供 removeSpine 精准释放
             onerror:function(path, msg){
                 var _this = reader;
                 _this.toLoad--;
@@ -3237,7 +3473,7 @@ class Animation3_5_35 extends BaseAnimation {
                         console.error('loadSpine: [' + _this.filename + '] 加载失败.');
                         if (_this.onfailed) _this.onfailed();
                     } else {
-                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType };
+                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType, pages: _this.pages || [] };
                         if (_this.onsuccess) _this.onsuccess();
                     }
                 }
@@ -3266,6 +3502,7 @@ class Animation3_5_35 extends BaseAnimation {
                     } else if (!imageName) {
                         imageName = line;
                         _this.toLoad++;
+                        if (_this.pages) _this.pages.push(prefix + imageName);
                         thisAnim.spine.assetManager.loadTexture(prefix + imageName,
                             _this.onload, _this.onerror);
                     } else {
@@ -3339,7 +3576,8 @@ class Animation3_5_35 extends BaseAnimation {
             spineAssets[filename].ready = true;
         }
 
-        var data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType));
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用，消除换肤/出框时的重复二进制解析
+        var data = asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType)));
         skeleton = new this.spineLib.Skeleton(data);
 
         // 为骨骼添加名字
@@ -3418,7 +3656,7 @@ class Animation3_5_35 extends BaseAnimation {
         if (this.requestId == null) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -3450,9 +3688,10 @@ class Animation3_5_35 extends BaseAnimation {
             if (offscreen)
                 dpr = this.dpr != null ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         var delta = timestamp - ((this.frameTime == null) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
         var erase = true;
         var resize = !this.resized || canvas.width == 0 || canvas.height == 0;
@@ -3511,6 +3750,7 @@ class Animation3_5_35 extends BaseAnimation {
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
 
@@ -3563,6 +3803,22 @@ class Animation3_5_35 extends BaseAnimation {
             skeleton.opacity = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -3599,7 +3855,7 @@ class Animation3_5_35 extends BaseAnimation {
 
         gl.disable(gl.SCISSOR_TEST);
 
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 }
 
@@ -3689,6 +3945,7 @@ class Animation3_7 extends BaseAnimation {
             loaded: 0,
             errors: 0,
             toLoad: 2,
+            pages: [],  // [显存治理] 记录 atlas 实际引用的纹理页名，供 removeSpine 精准释放
             onerror:function(path, msg){
                 var _this = reader;
                 _this.toLoad--;
@@ -3707,7 +3964,7 @@ class Animation3_7 extends BaseAnimation {
                         console.error('loadSpine: [' + _this.filename + '] 加载失败.');
                         if (_this.onfailed) _this.onfailed();
                     } else {
-                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType };
+                        thisAnim.spine.assets[_this.filename] = { name: _this.filename, skelType: _this.skelType, pages: _this.pages || [] };
                         if (_this.onsuccess) _this.onsuccess();
                     }
                 }
@@ -3736,6 +3993,7 @@ class Animation3_7 extends BaseAnimation {
                     } else if (!imageName) {
                         imageName = line;
                         _this.toLoad++;
+                        if (_this.pages) _this.pages.push(prefix + imageName);
                         thisAnim.spine.assetManager.loadTexture(prefix + imageName,
                             _this.onload, _this.onerror);
                     } else {
@@ -3809,7 +4067,8 @@ class Animation3_7 extends BaseAnimation {
             spineAssets[filename].ready = true;
         }
 
-        var data = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType));
+        // [卡皮治理] SkeletonData 按骨骼名缓存复用，消除换肤/出框时的重复二进制解析
+        var data = asset.skeletonData || (asset.skeletonData = skelRawData.readSkeletonData(manager.get(filename + '.' + asset.skelType)));
         skeleton = new this.spineLib.Skeleton(data);
 
         // 为骨骼添加名字
@@ -3888,7 +4147,7 @@ class Animation3_7 extends BaseAnimation {
         if (this.requestId == null) {
             this.running = true;
             if (!this.offscreen) this.canvas.style.visibility = 'visible';
-            this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+            qhly_scheduleFrame(this);
         }
 
         sprite.referBounds = undefined;
@@ -3920,9 +4179,10 @@ class Animation3_7 extends BaseAnimation {
             if (offscreen)
                 dpr = this.dpr != null ? this.dpr : 1;
             else
-                dpr = Math.max(self.devicePixelRatio * (self.documentZoom ? self.documentZoom : 1), 1);
+                dpr = qhly_calcDpr();
         }
         var delta = timestamp - ((this.frameTime == null) ? timestamp : this.frameTime);
+        if (delta > QHLY_MAX_DELTA) delta = QHLY_MAX_DELTA;
         this.frameTime = timestamp;
         var erase = true;
         var resize = !this.resized || canvas.width == 0 || canvas.height == 0;
@@ -3981,6 +4241,7 @@ class Animation3_7 extends BaseAnimation {
             this.requestId = void 0;
             this.running = false;
             gl.renderAni = null
+            this.pruneUnusedSpines();
             return;
         }
 
@@ -4035,6 +4296,22 @@ class Animation3_7 extends BaseAnimation {
             skeleton.opacity = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
             state.hideSlots = sprite.hideSlots;
             state.update(delta / 1000 * speed);
+            // [卡皮治理] 出框期间被置为全透明的待机节点，不再做 apply / 世界变换 / draw。
+            // 否则隐藏的待机骨骼仍每帧跑完整套顶点与绘制计算，是出框卡顿的主要浪费。
+            // 判定源必须与上面赋给 skeleton 的透明度一致：3.6 系用 skeleton.opacity、
+            // 4.0 系用 skeleton.color.a，若优先读 color.a 会在双属性类上误判可见性
+            var _qhlyAlpha = (sprite.renderOpacity == null ? 1 : sprite.renderOpacity);
+            if (_qhlyAlpha <= 0.001) {
+                if (gl.clipping) {
+                    gl.clipping = undefined;
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                if (sprite.viewportNode) {
+                    gl.viewport(0, 0, canvas.width, canvas.height);
+                    gl.scissor(0, 0, canvas.width, canvas.height);
+                }
+                continue;
+            }
             state.apply(skeleton);
             skeleton.updateWorldTransform();
 
@@ -4071,7 +4348,7 @@ class Animation3_7 extends BaseAnimation {
 
         gl.disable(gl.SCISSOR_TEST);
 
-        this.requestId = requestAnimationFrame(this.newFpsRender.bind(this));
+        qhly_scheduleFrame(this);
     };
 }
 
@@ -4331,7 +4608,7 @@ class DecadeAnimationOffscreenProxy {
                 message: 'UPDATE',
                 width: decadeUI.get.bodySize().width,
                 height: decadeUI.get.bodySize().height,
-                dpr: Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1)
+                dpr: qhly_calcDpr()
             })
             // 提前加载
             for (let item of fileList) {

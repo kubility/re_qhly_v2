@@ -24,6 +24,31 @@ var animationManagers = [];
 
 let chukuangId = 99999   // 自动出框的nodeID起始, 为了不和主线程传过去的skinId重复
 
+// [满屏态兜底] 出框动画由 chukuangFirst 把画布设为 fixed/100%/zIndex100，
+// 只有 canvasRecover 能复位。原链路中任一 setTimeout 抛错或中断，主线程就永久满屏卡死。
+// 这里用 token 标记每一轮出框，并加总超时兜底，保证复位消息一定能发出且只发一次。
+let chukuangSeq = 0
+const activeChukuang = new Map()
+function beginChukuang(id) {
+	const token = ++chukuangSeq
+	activeChukuang.set(id, token)
+	return token
+}
+function isChukuangActive(id, token) {
+	return activeChukuang.get(id) === token
+}
+function releaseChukuang(id, token) {
+	if (!isChukuangActive(id, token)) return false
+	activeChukuang.delete(id)
+	return true
+}
+// 发复位消息但不释放 token：同轮出框在 canvasRecover 之后还有一段骨骼恢复回调要走
+function finishChukuang(id, token) {
+	if (!isChukuangActive(id, token)) return false
+	postMessage({ id: id, type: 'canvasRecover' })
+	return true
+}
+
 let isMobile = false
 let dpr = 1
 // 已删除modifyQhlxPreview变量
@@ -287,7 +312,9 @@ function getLabelIgnoreCase(node, label) {
 
 function create(data) {
 	if (animationManagers.length >= 4) return;
-	let am = new AnimationManager(data.pathPrefix, data.canvas, data.id);
+	// 把 dpr 交给 AnimationManager：否则首次 PLAY 时各版本 AnimationX_X 拿不到 dpr，
+	// 只能按 1.0 渲染，直到主线程 observeSize 的 UPDATE 到达才补正
+	let am = new AnimationManager(data.pathPrefix, data.canvas, data.id, { dpr: data.dpr || dpr });
 	if (data.dpr) dpr = data.dpr
 	// 已删除modifyQhlxPreview参数
 	animationManagers.push(am);
@@ -306,7 +333,9 @@ function startPlaySkin(data) {
 	let am = animationManagers.getById(data.id);
 
 	if (!am) return;
-	let sprite = data.sprite
+	let sprite = data && data.sprite
+	if (!sprite) return
+	if (!sprite.player) sprite.player = sprite
 	
 	if (data.outcropMask === undefined) {
 		if (sprite.outcropMask !== undefined) {
@@ -320,7 +349,7 @@ function startPlaySkin(data) {
 		if (am.animations[version] && am.animations[version].nodes) {
 			for (let i = am.animations[version].nodes.length - 1; i >= 0; i--) {
 				let node = am.animations[version].nodes[i];
-				if (node.player && node.player.id === sprite.player.id) {
+				if (node.player && sprite.player && node.player.id === sprite.player.id) {
 					am.animations[version].stopSpine(node);
 					if (node.beijingNode) {
 						let beijingVersion = node.player.beijing ? (node.player.beijing.version || node.player.version) : node.player.version;
@@ -745,10 +774,17 @@ function action(data) {
 	let animation
 	// 这里只是单纯的和雷修原来自带的手杀大页播放的功能兼容,保留.
 	let qhlyAction = function () {
+		completeParams(apnode);
 		if (data.action === 'Qhly') animation = apnode.skeleton.data.findAnimation('GongJi');
 		if (!animation) {
 			if (data.needHide) {
-				var hideNode = getHideDynamic(d, apnode);
+				// [崩溃治理] 原此处误用未定义的 d，且把节点对象 apnode 当 skinId 传入，
+				// 进入此分支必抛 ReferenceError 杀死整个 worker。
+				var hideNode = getHideDynamic(dynamic, data.needHide);
+				if (!hideNode) {
+					window.postMessage(false);
+					return
+				}
 				animation = hideNode.skeleton.data.findAnimation(data.action);
 				if (!animation) {
 					window.postMessage(false);
@@ -782,7 +818,7 @@ function action(data) {
 						apnode.opacity = 1;
 					}, 200);
 				}, 450);
-			}, animation.duration * 1000 - 500);
+			}, Math.max(0, (animation.duration || 2) * 1000 - 500));
 			playAction(apnode, animation);
 			window.postMessage(true);
 		}, 200);
@@ -825,6 +861,7 @@ function action(data) {
 		}
 		let changeNode = function () {
 			let hideNode = getHideDynamic(dynamic, data.needHide)
+			if (!hideNode) return false
 			// 修改data的参数
 			data.needHide = apnode.id
 			data.deputy = true  // 标记为副将显示动皮
@@ -832,17 +869,20 @@ function action(data) {
 			completeParams(hideNode)
 			// 更换隐藏和显示的节点
 			apnode = hideNode
+			return true
 		}
 		if (data.action === 'GongJi') {
 			// 检查一号是否有真动皮, 没有就更换需要播放的角色为2号位
-			if (!hasGongJi()) {
-				changeNode()
+			if (!hasGongJi() && !changeNode()) {
+				postMessage({ id: data.id, type: 'canvasRecover' })
+				return
 			}
 		}
 		// 特殊动作同理也只播放一个动皮的动作
 		else if (data.action === 'TeShu') {
-			if (!hasTeShu()) {
-				changeNode()
+			if (!hasTeShu() && !changeNode()) {
+				postMessage({ id: data.id, type: 'canvasRecover' })
+				return
 			}
 		}
 	}
@@ -850,6 +890,7 @@ function action(data) {
 	let player = apnode.player
 
 	let playChuKuangSpine = function (apnode, animation, playNode) {
+		const ckToken = beginChukuang(data.id)
 		let hideNode
 		if (data.isDouble) {
 			if (data.needHide !== undefined) {
@@ -876,11 +917,42 @@ function action(data) {
 		apnode.x = [0, 102]
 		apnode.y = [0, 102]
 
-		postMessage({ id: data.id, type: 'chukuangFirst' })
+		// 总超时兜底：按动画时长 + 5s 缓冲，任何一层 setTimeout 未走到 recoverDaiji 时强制复位
+		// 非有限时长（NaN/Infinity）按 2s 兜底，避免 setTimeout 被当成 0ms 立即触发
+		var ckRaw = (animation && (animation.showTime || animation.duration)) || 2
+		var ckDur = isFinite(ckRaw) ? ckRaw : 2
+		var ckMaxWait = Math.max(12000, ckDur * 1000 + 5000)
+		// 把 worker 侧超时 +3s 一并告诉主线程：主线程兜底永远晚于 worker，
+		// 既不提前截断长出框动画，也能在复位消息丢失/worker 崩溃时最终复位
+		postMessage({ id: data.id, type: 'chukuangFirst', timeout: ckMaxWait + 3000 })
+		setTimeout(() => {
+			// 超时后立刻失效 token，后续所有排队回调一律 return，不再改动画布和骨骼
+			if (!releaseChukuang(data.id, ckToken)) return
+			console.warn('[千幻聆音] 出框动画超时,已强制复位画布:', data.id)
+			try { postMessage({ id: data.id, type: 'canvasRecover' }); } catch (e) {}
+			try {
+				apnode.opacity = 1
+				if (apnode.player) {
+					if (apnode.player.x) apnode.x = apnode.player.x
+					if (apnode.player.y) apnode.y = apnode.player.y
+					if (apnode.player.scale) apnode.scale = apnode.player.scale
+					if (apnode.player.angle) apnode.angle = apnode.player.angle
+				}
+				if (hideNode) hideNode.opacity = 1
+				if (apnode.beijingNode) apnode.beijingNode.opacity = 1
+				if (apnode.qianjingNode) apnode.qianjingNode.opacity = 1
+				apnode.skeleton.state.setAnimation(0, apnode.action || apnode.skeleton.defaultAction, true)
+			} catch (e) {}
+		}, ckMaxWait)
 
 		setTimeout(() => {
+			if (!isChukuangActive(data.id, ckToken)) return
 			// 播放完动画从播放的位置移动到待机的位置
 			let recoverDaiji = () => {
+				if (!isChukuangActive(data.id, ckToken)) return
+				// 先复位主线程满屏态，后续骨骼参数再异常也不会把画布永久留在 fixed/100%
+				finishChukuang(data.id, ckToken)
+				try {
 				actualPlayNode.opacity = 0
 
 				if (data.isDouble) {
@@ -910,16 +982,20 @@ function action(data) {
 				if (apnode.player.scale) {
 					apnode.scale = apnode.player.scale
 				}
-				if (apnode.player.gongjiAction.speed) {
+				// [崩溃治理] 部分动皮没有 gongjiAction，原裸取 .speed 会抛 TypeError，
+				// 且此处位于 canvasRecover 之前，抛错后主线程永久停在 fixed/100% 满屏态。
+				if (apnode.player.gongjiAction && apnode.player.gongjiAction.speed) {
 					actualPlayNode.speed = apnode.player.gongjiAction.speed
 				}
 				actualPlayNode.x = apnode.player.x;
 				actualPlayNode.y = apnode.player.y;
 				apnode.x = apnode.player.x;
 				apnode.y = apnode.player.y;
-				// window.postMessage(true)
-				postMessage({ id: data.id, type: 'canvasRecover' })
+				} catch (e) {
+					console.warn('[千幻聆音] 出框骨骼复位参数缺失,已跳过:', e);
+				}
 				setTimeout(() => {
+					if (!isChukuangActive(data.id, ckToken)) return
 					// 原来的节点恢复显示
 					apnode.opacity = 1
 					if (hideNode) hideNode.opacity = 1;
@@ -937,28 +1013,33 @@ function action(data) {
 					} else {
 						apnode.skeleton.state.setAnimation(0, apnode.action || apnode.skeleton.defaultAction, true)
 					}
+					releaseChukuang(data.id, ckToken)
 				}, 30); // 减少延迟从150ms到30ms，实现更快的动画切换
 			}
 
-			let showTime = (animation.showTime || animation.duration) * 1000
+			let showTime = ckDur * 1000
 
-			if (actualPlayNode.player.shizhounian && data.action === 'GongJi') {
+			if (actualPlayNode.player && actualPlayNode.player.shizhounian && data.action === 'GongJi') {
 				showTime /= 1.2
 				actualPlayNode.speed = 1.2
 			}
 
 			setTimeout(() => {
+				if (!isChukuangActive(data.id, ckToken)) return
 				// 如果是手杀大屏预览的页面则不位移到原处
-				if (apnode.qhlxBigAvatar || apnode.player.shizhounian || apnode.player.chuchang) {
+				if (apnode.qhlxBigAvatar || (apnode.player && (apnode.player.shizhounian || apnode.player.chuchang))) {
 					recoverDaiji()
 				}
-				else {
+				else if (data.player && data.player.x != null && data.player.y != null) {
 					actualPlayNode.moveTo(data.player.x, data.player.y, 500);
 					setTimeout(() => {
+						if (!isChukuangActive(data.id, ckToken)) return
 						recoverDaiji()
 					}, 350)
+				} else {
+					recoverDaiji()
 				}
-			}, showTime - 500)
+			}, Math.max(0, showTime - 500))
 			if (playNode) {
 				// 重新恢复攻击pose
 				// playNode.skeleton.setToSetupPose()
@@ -1048,7 +1129,7 @@ function action(data) {
 			if (!animation) {
 				if (data.needHide !== undefined) {
 					let hideNode = getHideDynamic(dynamic, data.needHide);
-					animation = hideNode.skeleton.data.findAnimation(actionName);
+					animation = hideNode ? hideNode.skeleton.data.findAnimation(actionName) : null;
 					if (!animation) {
 						postMessage({ id: data.id, type: 'canvasRecover' })
 						return
@@ -2100,6 +2181,7 @@ function recoverDaiJi(data) {
 	let am = animationManagers.getById(data.id);
 	if (!am) return;
 	let dynamic = am.getAnimationBySkinId(data.skinId)
+	if (!dynamic || !dynamic.nodes) return
 	let chukuangNode
 	for (let node of dynamic.nodes) {
 		if (node.chukuangNode) chukuangNode = node.chukuangNode
@@ -2111,13 +2193,17 @@ function recoverDaiJi(data) {
 function destroy(data) {
 	let am = animationManagers.getById(data.id);
 	if (!am) return;
-	// 删除动皮所带的canvas
+	activeChukuang.delete(data.id)
+	// 删除动皮所带的canvas；多个 spine 版本共享同一 gl，去重后只释放一次
+	const lostGl = new Set()
 	for (let k in am.animations) {
 		if (am.animations[k]) {
 			am.animations[k].nodes = []
-			let webglExt = am.animations[k].gl.getExtension('WEBGL_lose_context')
-			if (webglExt) {
-				webglExt.loseContext()
+			let gl = am.animations[k].gl
+			if (gl && !lostGl.has(gl)) {
+				lostGl.add(gl)
+				let webglExt = gl.getExtension ? gl.getExtension('WEBGL_lose_context') : null
+				if (webglExt) webglExt.loseContext()
 			}
 		}
 	}
@@ -2279,11 +2365,11 @@ function getDefaultParam(dynamic, t) {
 
 // 获取需要隐藏的apnode
 function getHideDynamic(d, hideSkinId) {
-	if (d.nodes.length > 1) {
-		for (let i = 0; i < d.nodes.length; i++) {
-			if (d.nodes[i].id === hideSkinId) return d.nodes[i];
-		}
-	} else return false;
+	if (!d || !d.nodes || d.nodes.length < 2) return false;
+	for (let i = 0; i < d.nodes.length; i++) {
+		if (d.nodes[i].id === hideSkinId) return d.nodes[i];
+	}
+	return false;
 }
 
 // 填写了动皮的路径, 原来默认是放在assets/dynamic文件夹下, 这样不太好管理, 可以建立角色的文件夹,
@@ -2674,16 +2760,38 @@ const MESSAGE_HANDLERS = {
 
 onmessage = function(e) {
     const { data } = e;
-    
+
     if (!data || !data.message) {
         console.warn('Received message with no message type', data);
         return;
     }
 
     const handler = MESSAGE_HANDLERS[data.message];
-    if (handler) {
-        handler(data);
-    } else {
+    if (!handler) {
         console.warn(`Unknown message type: ${data.message}`);
+        return;
+    }
+    // [崩溃治理] 单条消息异常不得杀死整个 worker：一个 worker 承载最多 4 个动皮，
+    // 未捕获异常会直接终止 worker 且不会触发 contextLost，导致这 4 个动皮永久停播。
+    try {
+        handler(data);
+    } catch (err) {
+        console.error('[千幻聆音] dynamicWorker 消息处理异常:', data.message, err);
+        try {
+            postMessage({
+                id: data.id,
+                type: 'qhly_worker_error',
+                message: data.message,
+                error: String(err && err.message || err)
+            });
+        } catch (_) {}
+        // 仅当本轮出框已进入满屏态时才补发复位，避免普通动作异常误复位正在进行的其他出框
+        if (activeChukuang.has(data.id)) {
+            releaseChukuang(data.id, activeChukuang.get(data.id))
+            try { postMessage({ id: data.id, type: 'canvasRecover' }); } catch (_) {}
+        }
+        if (data.message === 'hideAllNode') {
+            try { postMessage({ type: 'hideAllNodeEnd', id: data.id }); } catch (_) {}
+        }
     }
 };

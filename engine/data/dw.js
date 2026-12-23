@@ -31,7 +31,10 @@ dynamics.getById = function (id) {
 };
 
 onmessage = function (e) {
+  // [自愈] 单条脏消息不得杀掉整个 worker（同 worker 最多承载 4 个动皮）
+  try {
     var data = e.data;
+    if (!data) return;
     switch (data.message) {
         case 'CREATE':
             if (dynamics.length >= 4) return;
@@ -92,6 +95,7 @@ onmessage = function (e) {
         case 'RESIZE':
             var d = dynamics.getById(data.id);
             var apnode = getDynamic(d, data.skinID);
+            if (!d || !apnode) break;
             if (data.x != null) {
                 apnode.x = data.x;
             }
@@ -128,13 +132,15 @@ onmessage = function (e) {
         case "ACTION":
             var d = dynamics.getById(data.id);
             var apnode = getDynamic(d, data.skinID);
+            if (!d || !apnode) { window.postMessage(false); break; }
             var animation;
+            if (!apnode.skeleton || !apnode.skeleton.data) { window.postMessage(false); break; }
             if (data.action == 'Qhly') animation = apnode.skeleton.data.findAnimation('GongJi');
             else animation = apnode.skeleton.data.findAnimation(data.action);
             if (!animation) {
                 if (data.needHide) {
                     var hideNode = getHideDynamic(d, apnode);
-                    animation = hideNode.skeleton.data.findAnimation(data.action);
+                    animation = hideNode && hideNode.skeleton && hideNode.skeleton.data.findAnimation(data.action);
                     if (!animation) {
                         window.postMessage(false);
                         break;
@@ -237,7 +243,7 @@ onmessage = function (e) {
                 playAction(apnode, animation);
                 if (data.isDouble) {
                     var apnode2 = getHideDynamic(d, apnode);
-                    if (apnode2) {
+                    if (apnode2 && apnode2.skeleton && apnode2.skeleton.data) {
                         var animation2 = apnode2.skeleton.data.findAnimation(data.action);
                         if (animation2) playAction(apnode2, animation2);
                     }
@@ -248,6 +254,7 @@ onmessage = function (e) {
         case "HIDE":
             var d = dynamics.getById(data.id);
             var apnode = getDynamic(d, data.skinID);
+            if (!apnode || !apnode.skeleton || !apnode.skeleton.data) { window.postMessage(false); break; }
 
             if (apnode.skeleton.data.findAnimation(data.action)) {
                 apnode.opacity = 0;
@@ -259,6 +266,7 @@ onmessage = function (e) {
         case "HIDE2":
             var d = dynamics.getById(data.id);
             var apnode = getDynamic(d, data.skinID);
+            if (!apnode) { window.postMessage(false); break; }
             var hideNode = getHideDynamic(d, apnode);
             apnode.opacity = 0;
             if (hideNode) hideNode.opacity = 0;
@@ -269,6 +277,7 @@ onmessage = function (e) {
         case "FIND":
             var d = dynamics.getById(data.id);
             var apnode = getDynamic(d, data.skinID);
+            if (!apnode || !apnode.skeleton || !apnode.skeleton.data) { window.postMessage(false); break; }
             var animation = apnode.skeleton.data.findAnimation(data.action);
             window.postMessage((animation != null && apnode.opacity == 1));
             break;
@@ -276,6 +285,7 @@ onmessage = function (e) {
         case "SHOW":
             var d = dynamics.getById(data.id);
             var apnode = getDynamic(d, data.skinID);
+            if (!apnode || !apnode.skeleton || !apnode.skeleton.data) break;
             apnode.opacity = 1;
             apnode.speed = 1;
             var animation = apnode.skeleton.data.findAnimation("ChuChang");
@@ -285,6 +295,10 @@ onmessage = function (e) {
             }
             break;
     }
+  } catch (err) {
+    console.error('[千幻聆音] dw.js 消息处理异常,已隔离:', err);
+    try { self.postMessage({ type: 'qhly_worker_error', message: String(err && err.message || err) }); } catch (_) {}
+  }
 };
 
 function update(dynamic, data) {
@@ -301,7 +315,7 @@ function destroy(data) {
     let d = dynamics.getById(data.id);
     if (!d) return;
     d.nodes = []
-    let webglExt = d.gl.getExtension('WEBGL_lose_context')
+    let webglExt = d.gl && d.gl.getExtension('WEBGL_lose_context')
     if (webglExt) {
         webglExt.loseContext()
     }
@@ -309,6 +323,7 @@ function destroy(data) {
 }
 
 function getDynamic(dynamics, id) {
+    if (!dynamics || !dynamics.nodes || !dynamics.nodes.length) return null;
     if (dynamics.nodes.length > 1) {
         for (let i = 0; i < dynamics.nodes.length; i++) {
             let temp = dynamics.nodes[i];
@@ -316,10 +331,12 @@ function getDynamic(dynamics, id) {
                 return temp;
             }
         }
+        return null;
     } else return dynamics.nodes[0];
 }
 
 function getHideDynamic(d, node) {
+    if (!d || !d.nodes) return false;
     if (d.nodes.length > 1) {
         for (let i = 0; i < d.nodes.length; i++) {
             if (d.nodes[i] != node) return d.nodes[i];

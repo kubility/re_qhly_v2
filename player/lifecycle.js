@@ -91,6 +91,9 @@ export function createPlayerLifecycle() {
             }
           }
           applySkinEdit(skinCopy, realName, skinName, currentTheme());
+          // [卡皮治理] 此处已深拷贝出独立配置，标记后 playDynamic 不再二次深拷贝
+          // （配置含 skinCopy.player = skinCopy 自引用，开局 8 武将重复深拷贝开销明显）
+          skinCopy.__qhlyCloned = true;
           this.playDynamic(skinCopy, i == 1, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
           // 修改3 start  此处修改是因为动皮和背景加载需要时间, 在动皮加载好之前用一个默认背景代替, 防止武将框黑一片
           if (i == 0 || !this.dynamic.primary) {
@@ -249,6 +252,7 @@ export function createPlayerLifecycle() {
         if (skinCopy.speed == undefined) skinCopy.speed = 1;
         skinCopy.player = skinCopy;
         applySkinEdit(skinCopy, realName, skinName, currentTheme());
+        skinCopy.__qhlyCloned = true;
       }
       if (this.doubleAvatar) {
         let primary = true;
@@ -344,7 +348,11 @@ export function createPlayerLifecycle() {
     // player/deputy/outcropMask 等运行时字段。所有入口必须先深拷贝，绝不能让播放过程
     // 污染全局配置；否则切换/调整后全局配置逐次变形，重开时就会加载出坏参数。
     if (animation && typeof animation === 'object' && typeof game.qhly_deepClone === 'function') {
-      animation = game.qhly_deepClone(animation);
+      if (animation.__qhlyCloned) {
+        delete animation.__qhlyCloned;
+      } else {
+        animation = game.qhly_deepClone(animation);
+      }
     }
     const dybgxishu = (lib.config.qhly_lutouType && lib.config.qhly_lutouType == 'shousha') ? 0.873 : 0.9;
     if (this.doubleAvatar) {

@@ -12,17 +12,46 @@
  * 本阶段只搬本闭包；animation.js 旧定义待动皮链验证无碍后再删（避免一次改两处）。
  */
 import { lib } from '../core/context.js';
+import { qhlyCalcDpr } from '../core/dpr.js';
 
 export function createDynamicPlayer() {
   return ((function () {
-      // [修复] 卡皮治理：限制动皮渲染 dpr 上限。手机 devicePixelRatio 普遍为 3，
-      // 原值直接按 3x 开 canvas，像素量 9 倍，1 个 worker 挂 4 个动皮时大纹理上传会
-      // 把整条渲染循环拖慢（表现为"还在动但隔很久动一次"）。这里降到 1.5x 上限，
-      // 像素量降到 1/4；注意这是降"渲染分辨率"，不是纹理降采样，与之前回退的方案不同。
-      // 如真机仍卡可下调到 1.25，嫌糊可上调到 2，只改这一个常量。
-      var QHLY_DPR_CAP = 1.5;
-      function qhly_calcDpr() {
-        return Math.min(Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1), QHLY_DPR_CAP);
+      // [修复] 卡皮治理：全扩展统一的 dpr 上限（core/dpr.js），此处不再单独维护常量。
+      var qhly_calcDpr = qhlyCalcDpr;
+
+      function createWorker() {
+        var w = new Worker(lib.qhly_path + '/engine/data/dw.js');
+        w.capacity = 0;
+        w._qhlyOwners = new Set();
+        // [自愈] worker 进程级崩溃：先取出其承载的动皮实例，terminate 后逐个重建并重播。
+        // worker 崩溃不会派发 contextLost，必须在 onerror 里主动通知，否则同 worker 最多 4 个动皮永久停播。
+        w.onerror = function (ev) {
+          try {
+            console.error('[千幻聆音] 动皮 worker 崩溃,已隔离并重建:', ev && ev.message);
+            var owners = w._qhlyOwners ? Array.from(w._qhlyOwners) : [];
+            if (w._qhlyOwners) w._qhlyOwners.clear();
+            var idx = newDuilib.DynamicWorkers.indexOf(w);
+            if (idx >= 0) newDuilib.DynamicWorkers[idx] = undefined;
+            w.terminate();
+            for (var i = 0; i < owners.length; i++) owners[i]._respawnAfterCrash(w);
+          } catch (e) {}
+        };
+        return w;
+      }
+
+      function acquireWorker() {
+        var workers = newDuilib.DynamicWorkers;
+        for (var i = 0; i < workers.length; i++) {
+          if (workers[i] == undefined) {
+            workers[i] = createWorker();
+            return workers[i];
+          }
+          if (workers[i].capacity < 4) return workers[i];
+        }
+        // 槽位全满时扩容，不把第 5 个动皮硬塞进已超限的 worker
+        var extra = createWorker();
+        workers.push(extra);
+        return extra;
       }
 
       function DynamicPlayer(pathPrefix) {
@@ -32,81 +61,78 @@ export function createDynamicPlayer() {
         this.height = 180;
         this.dprAdaptive = false;
         this.BUILT_ID = 0;
-        var offscreen = self.OffscreenCanvas != undefined;
-        if (offscreen) {
-          offscreen = false;
-          var workers = newDuilib.DynamicWorkers;
-          for (var i = 0; i < workers.length; i++) {
-            if (workers[i] == undefined) {
-              var w = new Worker(lib.qhly_path + '/engine/data/dw.js');
-              w.capacity = 0;
-              // [自愈] worker 进程级崩溃兜底：terminate 坏 worker + 置空槽位，
-              // 让下一次动皮初始化自动用新 worker。重播由 contextLost 消息链路触发
-              // （worker 失效前通常先发 contextLost），避免在这里做复杂的同步重建引入时序问题。
-              w.onerror = function (ev) {
-                try {
-                  console.error('[千幻聆音] 动皮 worker 崩溃,已隔离并等待重建:', ev && ev.message);
-                  var idx = newDuilib.DynamicWorkers.indexOf(w);
-                  if (idx >= 0) newDuilib.DynamicWorkers[idx] = undefined;
-                  w.terminate();
-                } catch (e) {}
-              };
-              workers[i] = w;
-            } else if (workers[i].capacity >= 4) {
-              continue;
-            }
-
-            this.renderer = workers[i];
-            this.canvas = document.createElement('canvas');
-            this.canvas.className = 'animation-player';
-            newDuilib.observeSize(this.canvas, newDuilib.throttle(function (newSize) {
-              this.height = Math.round(newSize.height);
-              this.width = Math.round(newSize.width);
-              this.update();
-            }, 100, this));
-
-            var canvas;
-            try {
-              canvas = this.canvas.transferControlToOffscreen();
-            } catch (e) {
-              // WebView 声明支持 OffscreenCanvas 但 transfer 抛异常：清理后走下面的主线程渲染回退
-              if (newDuilib.observeSize && newDuilib.observeSize.unobserve) newDuilib.observeSize.unobserve(this.canvas);
-              this.canvas = null;
-              this.renderer = null;
-              break;
-            }
-            // 修复：本 worker 脚本位于 extension/千幻聆音/engine/data/，相对它上三级才是 extension/。
-            // 注意与 animation.js(dynamicWorker.js 在 engine/) 不同：这里多一层 data/，必须用三级。
-            if (decadeUI.isMobile()) {
-              pathPrefix = '../../../十周年UI/' + pathPrefix
-            } else {
-              pathPrefix = '../../../十周年UI/' + pathPrefix
-            }
-            workers[i].postMessage({
-              message: 'CREATE',
-              id: this.id,
-              canvas: canvas,
-              pathPrefix: pathPrefix,
-            }, [canvas]);
-
-            workers[i].capacity++;
-            this.offscreen = offscreen = true;
-            break;
-          }
-        }
-        if (!offscreen) {
-          var renderer = new newDuilib.AnimationPlayer(decadeUIPath + pathPrefix);
-          this.canvas = renderer.canvas;
-          this.renderer = renderer;
-          decadeUI.bodySensor.addListener(newDuilib.throttle(function () {
-            this.renderer.resized = false;
-          }, 100, this), true);
-        }
+        this.offscreen = false;
+        this._pathPrefix = pathPrefix;
+        DynamicPlayer._instances.add(this);
+        if (self.OffscreenCanvas != undefined && this._attachWorker(pathPrefix)) return;
+        // WebView 声明支持 OffscreenCanvas 但 transfer 失败 → 主线程渲染回退
+        var renderer = new newDuilib.AnimationPlayer(decadeUIPath + pathPrefix);
+        this.canvas = renderer.canvas;
+        this.renderer = renderer;
+        decadeUI.bodySensor.addListener(newDuilib.throttle(function () {
+          this.renderer.resized = false;
+        }, 100, this), true);
       }
+      DynamicPlayer._instances = new Set();
+
+      DynamicPlayer.prototype._attachWorker = function (pathPrefix) {
+        var w = acquireWorker();
+        var oldCanvas = this.canvas;
+        var canvasEl = document.createElement('canvas');
+        canvasEl.className = 'animation-player';
+        if (oldCanvas && oldCanvas.parentNode) oldCanvas.parentNode.replaceChild(canvasEl, oldCanvas);
+        if (oldCanvas && newDuilib.observeSize && newDuilib.observeSize.unobserve) {
+          newDuilib.observeSize.unobserve(oldCanvas);
+        }
+        this.canvas = canvasEl;
+        this.renderer = w;
+        if (w._qhlyOwners) w._qhlyOwners.add(this);
+        newDuilib.observeSize(canvasEl, newDuilib.throttle(function (newSize) {
+          this.height = Math.round(newSize.height);
+          this.width = Math.round(newSize.width);
+          this.update();
+        }, 100, this));
+
+        var offscreenCanvas;
+        try {
+          offscreenCanvas = canvasEl.transferControlToOffscreen();
+        } catch (e) {
+          if (w._qhlyOwners) w._qhlyOwners.delete(this);
+          if (newDuilib.observeSize && newDuilib.observeSize.unobserve) newDuilib.observeSize.unobserve(canvasEl);
+          if (canvasEl.parentNode) canvasEl.parentNode.removeChild(canvasEl);
+          this.canvas = null;
+          this.renderer = null;
+          this.offscreen = false;
+          return false;
+        }
+        // worker 脚本位于 extension/千幻聆音/engine/data/，相对它上三级才是 extension/
+        var fullPrefix = '../../../十周年UI/' + pathPrefix;
+        w.postMessage({
+          message: 'CREATE',
+          id: this.id,
+          canvas: offscreenCanvas,
+          pathPrefix: fullPrefix,
+        }, [offscreenCanvas]);
+
+        w.capacity++;
+        this.offscreen = true;
+        this.initialized = false;
+        return true;
+      };
+
+      DynamicPlayer.prototype._respawnAfterCrash = function (deadWorker) {
+        if (this.destroyed || this.renderer !== deadWorker) return;
+        var lastSprite = this._lastSprite;
+        var pathPrefix = this._pathPrefix;
+        if (this.renderer && this.renderer._qhlyOwners) this.renderer._qhlyOwners.delete(this);
+        this.renderer = null;
+        if (this._attachWorker(pathPrefix) && lastSprite) this.play(lastSprite);
+      };
       DynamicPlayer.prototype.play = function (sprite) {
         var sprite = (typeof sprite == 'string') ? { name: sprite } : sprite;
         sprite.id = this.BUILT_ID++;
         sprite.loop = true;
+        this._lastSprite = sprite;  // worker 崩溃后据此重播当前皮肤
 
         if (this.offscreen) {
           if (!this.initialized) {
@@ -217,6 +243,7 @@ export function createDynamicPlayer() {
         }
         if (this.offscreen) {
           if (this.renderer) {
+            if (this.renderer._qhlyOwners) this.renderer._qhlyOwners.delete(this);
             this.renderer.postMessage({ message: 'DESTROY', id: this.id });
             if (this.renderer.capacity > 0) this.renderer.capacity--;
           }
@@ -224,6 +251,11 @@ export function createDynamicPlayer() {
           this.renderer.destroy();
         }
         if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
+        // [泄漏修复] 回收 rendererOnMessage.dynamicEvents 中本实例的回调表
+        if (typeof skinSwitch !== 'undefined' && skinSwitch && skinSwitch.rendererOnMessage) {
+          skinSwitch.rendererOnMessage.clearById(this.id);
+        }
+        DynamicPlayer._instances.delete(this);
         this.canvas = null;
         this.renderer = null;
       };

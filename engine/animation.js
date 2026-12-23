@@ -8,7 +8,13 @@ var newDuilib;
 	// 未装时走 dynamic-player.js 的新类，两条路径都要封顶。
 	var QHLY_DPR_CAP = 1.5;
 	function qhly_calcDpr() {
-		return Math.min(Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1), QHLY_DPR_CAP);
+		var scope = typeof self !== 'undefined' ? self : window;
+		return Math.min(Math.max((scope.devicePixelRatio || 1) * (scope.documentZoom || 1), 1), QHLY_DPR_CAP);
+	}
+	// 暴露给 classic 脚本（animations.js）与主线程 ESM 复用，避免各处重复裸算式
+	if (typeof self !== 'undefined') {
+		self.QHLY_DPR_CAP = QHLY_DPR_CAP;
+		self.qhly_calcDpr = qhly_calcDpr;
 	}
 	
 	newDuilib.throttle = function (func, timeout, context) {
@@ -507,7 +513,12 @@ var newDuilib;
 			this.canvas = canvas;
 			this.$canvas = canvas;
 			this.frameTime = undefined;
-			this.running = false;
+		this._boundRender = this.render.bind(this);  // 避免每帧重新 bind 产生闭包
+		// [卡皮治理] 主线程回退路径同样限帧 30fps：一旦 worker 槽位不够落到主线程，
+		// 原 60fps 全速 rAF 会与游戏 UI 抢同一主线程帧预算，直接表现为整体掉帧
+		this._fps = 30;
+		this._lastTime = 0;
+		this.running = false;
 			this.resized = false;
 			this.dpr = 1;
 			this.nodes = [];
@@ -907,7 +918,7 @@ var newDuilib;
 			if (this.requestId == undefined) {
 				this.running = true;
 				if (!this.offscreen) this.canvas.style.visibility = 'visible';
-				this.requestId = requestAnimationFrame(this.render.bind(this));
+				this.requestId = requestAnimationFrame(this._boundRender);
 			}
 			
 			sprite.referBounds = undefined;
@@ -982,10 +993,11 @@ var newDuilib;
 				if (this.dprAdaptive == true)
 					dpr = qhly_calcDpr();
 				
-				canvas.elementHeight = canvas.clientHeight;
-				canvas.elementWidth = canvas.clientWidth;
-				canvas.height = canvas.elementHeight * dpr;
-				canvas.width = canvas.elementWidth * dpr;
+				var _canvas = this.canvas;
+				_canvas.elementHeight = _canvas.clientHeight;
+				_canvas.elementWidth = _canvas.clientWidth;
+				_canvas.height = _canvas.elementHeight * dpr;
+				_canvas.width = _canvas.elementWidth * dpr;
 			}
 			
 			var skeleton;
@@ -1001,6 +1013,12 @@ var newDuilib;
 		};
 		
 		AnimationPlayer.prototype.render = function (timestamp) {
+			// 主线程回退路径限帧：跳过帧只续排 rAF，不推进骨骼、不提交 GL draw call
+			if (this._fps && timestamp - (this._lastTime || 0) < 1000 / this._fps) {
+				this.requestId = requestAnimationFrame(this._boundRender);
+				return;
+			}
+			this._lastTime = timestamp;
 			var canvas = this.canvas;
 			var offscreen = this.offscreen;
 			var dpr = 1;
@@ -1011,6 +1029,8 @@ var newDuilib;
 					dpr = qhly_calcDpr();
 			}
 			var delta = timestamp - ((this.frameTime == undefined) ? timestamp : this.frameTime);
+			// [卡皮治理] 卡顿后钳制帧间隔，避免骨骼一次跳一大步
+			if (delta > 66) delta = 66;
 			this.frameTime = timestamp;
 
 			var erase = true;
@@ -1128,7 +1148,36 @@ var newDuilib;
 			gl.disable(gl.SCISSOR_TEST);
 
 
-			this.requestId = requestAnimationFrame(this.render.bind(this));
+			this.requestId = requestAnimationFrame(this._boundRender);
+		};
+
+		// [泄漏治理] 主线程回退路径原本没有 destroy：武将离场后 rAF 与 WebGL context 永不释放，
+		// 重开多局后 context 累积到 WebView 上限，表现为全盘卡死。
+		AnimationPlayer.prototype.destroy = function () {
+			if (this._qhlyDestroyed) return;
+			this._qhlyDestroyed = true;
+			if (this.requestId != null) {
+				try { cancelAnimationFrame(this.requestId); } catch (e) {}
+				this.requestId = void 0;
+			}
+			this.running = false;
+			this.nodes = [];
+			if (this.spine && this.spine.assetManager && typeof this.spine.assetManager.removeAll === 'function') {
+				try { this.spine.assetManager.removeAll(); } catch (e) {}
+			}
+			if (this.spine) {
+				this.spine.assets = {};
+				this.spine.skeletons = [];
+			}
+			if (this.gl) {
+				try {
+					var ext = this.gl.getExtension('WEBGL_lose_context');
+					if (ext) ext.loseContext();
+				} catch (e) {}
+			}
+			if (this.canvas && this.canvas.parentNode) {
+				try { this.canvas.parentNode.removeChild(this.canvas); } catch (e) {}
+			}
 		};
 		
 		
@@ -1196,7 +1245,11 @@ var newDuilib;
 	})();
 	
 	newDuilib.BUILT_ID = 0;
-	newDuilib.DynamicWorkers = new Array(3);
+	// [卡皮治理] 3 worker × 4 槽 = 12 槽，军八双将 + 主视图/小窗并发时极易溢出，
+	// 溢出后只能回退主线程 AnimationPlayer（独立 WebGL + 主线程渲染），卡顿最明显。
+	// 扩到 4 worker × 4 槽 = 16 槽：每个槽对应一个独立 OffscreenCanvas/WebGL context，
+	// 真机实测上限约 40，还需给 chukuangWorker、十周年主画布与特效留余量，故不盲目扩到 24。
+	newDuilib.DynamicWorkers = new Array(4);
 	newDuilib.DynamicPlayer = (function(){
 
 		// 动态皮肤管理对象, 这个是绑定在角色player上的, 军八国战最多有8个角色, 所以定义的WebWorker有两个, 并且每个worker的capacity容量为4
@@ -1215,67 +1268,11 @@ var newDuilib;
 			this.BUILT_4_1_ID = 80000 //  版本3.7的动皮起始id, 和默认的3.6版本区分
 			this.BUILT_4_2_ID = 90000 //  版本3.7的动皮起始id, 和默认的3.6版本区分
 
+			this._pathPrefix = pathPrefix;
+			this._playToken = 0;
 			var offscreen = self.OffscreenCanvas != undefined;
-			if (offscreen) {
-				offscreen = false;
-				var workers = newDuilib.DynamicWorkers;
-				for (var i = 0; i < workers.length; i++) {
-					if (workers[i] == undefined) {
-						workers[i] = new Worker(skinSwitch.url + 'engine/dynamicWorker.js');
-						workers[i].capacity = 0;  // 每一个worker控制4个角色的动态皮肤对象, 来进行动皮的播放
-					} else if (workers[i].capacity >= 4) {
-						continue;
-					}
-					
-					this.renderer = workers[i]; // 当前动皮管理对象所对应的worker, 发送消息就使用renderer.PostMessage()
-					// 创建一个离屏渲染的canvas对象
-					this.canvas = document.createElement('canvas');
-					this.canvas.className = 'animation-player';
-					newDuilib.observeSize(this.canvas, newDuilib.throttle(function(newSize){
-						this.height = Math.round(newSize.height);
-						this.width  = Math.round(newSize.width);
-						this.update();
-					}, 100, this));
+			if (offscreen) offscreen = this._initOffscreen(pathPrefix);
 
-					// 这将从主线程的HTMLCanvasElement对象返回一个OffscreenCanvas 对象
-					// https://developer.mozilla.org/zh-CN/docs/Web/API/OffscreenCanvas
-					var canvas;
-					try {
-						canvas = this.canvas.transferControlToOffscreen();
-					} catch (e) {
-						// WebView 声明支持 OffscreenCanvas 但 transfer 抛异常：清理后走下面的主线程渲染回退
-						if (newDuilib.observeSize && newDuilib.observeSize.unobserve) newDuilib.observeSize.unobserve(this.canvas);
-						this.canvas = null;
-						this.renderer = null;
-						break;
-					}
-					// worker与主线程的通信方式, 这里是发起一个创建动态皮肤的请求
-
-					// 修复：worker 脚本位于 extension/千幻聆音/engine/，相对它上两级才是 extension/。
-					// 原 v2 里 worker 在扩展根目录用 '../十周年UI/' 是对的；v3 把 worker 移进 engine/ 后
-					// 仍用一级 '../'，会解析成 extension/千幻聆音/十周年UI/（404），动皮因此加载不出来。
-					if (skinSwitch.isMobile()) {
-						pathPrefix = '../../十周年UI/' + pathPrefix
-					} else {
-						pathPrefix = '../../十周年UI/' + pathPrefix
-					}
-
-					workers[i].postMessage({
-						message: 'CREATE',
-						id: this.id,  // 当前对象id
-						canvas: canvas,
-						pathPrefix: pathPrefix,
-						dpr: qhly_calcDpr(),
-						modifyQhlxPreview: skinSwitch.lib.config[skinSwitch.configKey.modifyQhlxPreview]
-					}, [canvas]);
-					
-					workers[i].capacity++;
-					// 将离屏参数置为true
-					this.offscreen = offscreen = true;
-					break;
-				}
-			}
-			
 			if (!offscreen) {
 				var renderer = new newDuilib.AnimationPlayer(decadeUIPath + pathPrefix);
 				this.canvas = renderer.canvas;
@@ -1286,9 +1283,162 @@ var newDuilib;
 			}
 		}
 
+		// [崩溃自愈] 创建带 owners 追踪与 onerror 重建的动皮 worker。
+		// 原实现只 new Worker 不监听 onerror：单条脏消息杀死 worker 后，
+		// 该 worker 承载的最多 4 个动皮永久停播，且不会触发 contextLost，无法自愈。
+		var qhlyLastWorkerCrashAt = 0;
+		function createDynamicWorker() {
+			var w = new Worker(skinSwitch.url + 'engine/dynamicWorker.js');
+			w.capacity = 0;  // 每一个worker控制4个角色的动态皮肤对象, 来进行动皮的播放
+			w._qhlyOwners = new Map();
+			w.onerror = function (ev) {
+				try {
+					if (ev && ev.preventDefault) ev.preventDefault();
+					console.error('[千幻聆音] 动皮 worker 崩溃,准备重建并重播:', ev && ev.message);
+					var now = Date.now ? Date.now() : new Date().getTime();
+					var burst = (now - qhlyLastWorkerCrashAt) < 1000;
+					qhlyLastWorkerCrashAt = now;
+					var owners = Array.from(w._qhlyOwners.values());
+					w._qhlyOwners.clear();
+					var idx = newDuilib.DynamicWorkers.indexOf(w);
+					if (idx >= 0) newDuilib.DynamicWorkers[idx] = undefined;
+					w.terminate();
+					for (var i = 0; i < owners.length; i++) {
+						var owner = owners[i];
+						if (!owner || owner.destroyed) continue;
+						// 只统计 1s 内的连续崩溃：脚本 404 会在 3 次后停手，
+						// 偶发崩溃间隔较长时计数归 1，仍可长期自愈而不永久放弃
+						owner._qhlyCrashCount = burst ? (owner._qhlyCrashCount || 0) + 1 : 1;
+						if (owner._qhlyCrashCount > 3) {
+							console.error('[千幻聆音] 动皮 worker 连续崩溃,放弃离屏重建:', owner.id);
+							continue;
+						}
+						owner._respawnAfterCrash();
+					}
+				} catch (e) {
+					console.error('[千幻聆音] 动皮 worker 重建失败:', e);
+				}
+			};
+			return w;
+		}
+
+		DynamicPlayer.prototype._initOffscreen = function (pathPrefix) {
+			var workers = newDuilib.DynamicWorkers;
+			for (var i = 0; i < workers.length; i++) {
+				if (workers[i] == undefined) {
+					workers[i] = createDynamicWorker();
+				} else if (workers[i].capacity >= 4) {
+					continue;
+				}
+				var w = workers[i];
+				this.renderer = w; // 当前动皮管理对象所对应的worker, 发送消息就使用renderer.PostMessage()
+				// 创建一个离屏渲染的canvas对象
+				this.canvas = document.createElement('canvas');
+				this.canvas.className = 'animation-player';
+				newDuilib.observeSize(this.canvas, newDuilib.throttle(function (newSize) {
+					this.height = Math.round(newSize.height);
+					this.width = Math.round(newSize.width);
+					this.update();
+				}, 100, this));
+
+				// 这将从主线程的HTMLCanvasElement对象返回一个OffscreenCanvas 对象
+				// https://developer.mozilla.org/zh-CN/docs/Web/API/OffscreenCanvas
+				var canvas;
+				try {
+					canvas = this.canvas.transferControlToOffscreen();
+				} catch (e) {
+					// WebView 声明支持 OffscreenCanvas 但 transfer 抛异常：清理后走下面的主线程渲染回退
+					if (newDuilib.observeSize && newDuilib.observeSize.unobserve) newDuilib.observeSize.unobserve(this.canvas);
+					this.canvas = null;
+					this.renderer = null;
+					return false;
+				}
+				// worker与主线程的通信方式, 这里是发起一个创建动态皮肤的请求
+
+				// 修复：worker 脚本位于 extension/千幻聆音/engine/，相对它上两级才是 extension/。
+				// 原 v2 里 worker 在扩展根目录用 '../十周年UI/' 是对的；v3 把 worker 移进 engine/ 后
+				// 仍用一级 '../'，会解析成 extension/千幻聆音/十周年UI/（404），动皮因此加载不出来。
+				if (skinSwitch.isMobile()) {
+					pathPrefix = '../../十周年UI/' + pathPrefix
+				} else {
+					pathPrefix = '../../十周年UI/' + pathPrefix
+				}
+
+				// 先登记 owners 与消息处理器，再发 CREATE，避免极早期回复丢失或归属错乱
+				w._qhlyOwners.set(this.id, this);
+				if (skinSwitch.rendererOnMessage && w.onmessage !== skinSwitch.rendererOnMessage.onmessage) {
+					w.onmessage = skinSwitch.rendererOnMessage.onmessage;
+				}
+
+				w.postMessage({
+					message: 'CREATE',
+					id: this.id,  // 当前对象id
+					canvas: canvas,
+					pathPrefix: pathPrefix,
+					dpr: qhly_calcDpr(),
+					modifyQhlxPreview: skinSwitch.lib.config[skinSwitch.configKey.modifyQhlxPreview]
+				}, [canvas]);
+
+				w.capacity++;
+				// 将离屏参数置为true
+				this.offscreen = true;
+				return true;
+			}
+			return false;
+		};
+
+		DynamicPlayer.prototype._respawnAfterCrash = function () {
+			if (this.destroyed) return;
+			var lastSprite = this._lastSprite;
+			var pathPrefix = this._pathPrefix;
+			// 先复位主线程可能残留的满屏态
+			try {
+				if (skinSwitch.rendererOnMessage) {
+					skinSwitch.rendererOnMessage.onmessage({ data: { id: this.id, type: 'canvasRecover' } });
+				}
+			} catch (e) {}
+			// 移除已 transfer 的旧 canvas，避免 DOM 中残留两个 animation-player
+			var oldParent = this.canvas && this.canvas.parentNode;
+			try {
+				if (this.canvas && typeof newDuilib.observeSize === 'function' && newDuilib.observeSize.unobserve) {
+					newDuilib.observeSize.unobserve(this.canvas);
+				}
+				if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
+			} catch (e) {}
+			this.canvas = null;
+			this.renderer = null;
+			this.initialized = false;
+			if (!this._initOffscreen(pathPrefix)) {
+				this.offscreen = false;
+				var renderer = new newDuilib.AnimationPlayer(decadeUIPath + pathPrefix);
+				this.canvas = renderer.canvas;
+				this.renderer = renderer;
+				decadeUI.bodySensor.addListener(newDuilib.throttle(function () {
+					this.renderer.resized = false;
+				}, 100, this), true);
+			}
+			// 新 canvas 放回原容器，保证 worker 重播的画面能显示出来
+			if (oldParent && this.canvas && !this.canvas.parentNode) oldParent.appendChild(this.canvas);
+			// 重播崩溃前正在播放的皮肤
+			if (lastSprite) {
+				try { this.play(lastSprite); } catch (e) { console.error('[千幻聆音] 重建后重播动皮失败:', e); }
+			}
+		};
+
+		// [卡皮治理] 出框全屏态的渲染分辨率降档：small canvas 拉到 100%×100% 后
+		// 面积约放大 100 倍，若仍按 1.5 dpr 渲染，单帧填充率与显存带宽直接拖垮 WebView。
+		// 全屏期间统一降到 1.0（视觉几乎无差），canvasRecover 后恢复 1.5。
+		function qhlyEffectiveDpr(owner) {
+			var base = qhly_calcDpr();
+			return owner && owner._qhlyFullscreen ? Math.min(base, 1) : base;
+		}
+
 		// sprite是动皮的播放参数, 如果传的只是一个动皮名字, 那么sprite会组装成默认的动画播放参数
 		DynamicPlayer.prototype.play = function (sprite) {
 			var sprite = (typeof sprite == 'string') ? { name: sprite } : sprite;
+			// [竞态治理] 每次 play 递增 token，主线程回退分支的异步 loadSpine 回调
+			// 只对最近一次 play 生效，避免切皮肤时旧骨骼迟到覆盖新皮肤。
+			var token = (this._playToken = (this._playToken || 0) + 1);
 			sprite.loop = true;
 			if (sprite.player && sprite.player.version) {
 				switch (sprite.player.version) {
@@ -1316,13 +1466,17 @@ var newDuilib;
 			} else {
 				sprite.id = this.BUILT_ID++;
 			}
+			// 缓存当前播放参数，供 worker 崩溃后精准重播
+			this._lastSprite = sprite;
 			// 离屏渲染播放的方式
 			if (this.offscreen) {
 				if (!this.initialized) {
 					this.initialized = true;
-					this.dpr = qhly_calcDpr();
-					this.height = this.canvas.clientHeight;
-					this.width = this.canvas.clientWidth;
+					this.dpr = qhlyEffectiveDpr(this);
+					// canvas 刚 append 时可能尚未完成布局，clientHeight/Width 为 0；
+					// 若把 0 尺寸发给 worker，会触发多轮无意义 GL resize
+					this.height = this.canvas.clientHeight || this.height;
+					this.width = this.canvas.clientWidth || this.width;
 				}
 				
 				if (typeof sprite.oncomplete == 'function')
@@ -1345,16 +1499,19 @@ var newDuilib;
 				dynamic.useMipMaps = this.useMipMaps;
 				dynamic.dprAdaptive = this.dprAdaptive;
 				dynamic.outcropMask = this.outcropMask;
-				var run = function () {
+				var run = (function () {
+					if (this.destroyed || this._playToken !== token) return;
 					var t = dynamic.playSpine(sprite);
 					t.opacity = 0;
 					t.fadeTo(1, 600);
-				};
+				}).bind(this);
 				
 				if (dynamic.hasSpine(sprite.name)) {
 					run();
 				} else {
-					dynamic.loadSpine(sprite.name, 'skel', run);
+					dynamic.loadSpine(sprite.name, 'skel', run, function (err) {
+						console.warn('[千幻聆音] 动皮资源加载失败:', sprite.name, err);
+					});
 				}
 			}
 			
@@ -1396,7 +1553,7 @@ var newDuilib;
 				return;
 			}
 			
-			this.dpr = qhly_calcDpr();
+			this.dpr = qhlyEffectiveDpr(this);
 			if (force === false)
 				return;
 			
@@ -1410,6 +1567,7 @@ var newDuilib;
 				width: this.width,
 				height: this.height,
 			});
+			return this.dpr;
 		}
 
 		// [修复] 真正销毁：释放 worker 实例/WebGL context、归还槽位、注销尺寸监听。
@@ -1430,6 +1588,17 @@ var newDuilib;
 			} else if (this.renderer && typeof this.renderer.destroy === 'function') {
 				this.renderer.destroy();
 			}
+			// [泄漏治理] 销毁时先触发一次 canvasRecover 清掉主线程兜底定时器，再回收事件表与 owners
+			if (skinSwitch.rendererOnMessage) {
+				try {
+					skinSwitch.rendererOnMessage.onmessage({ data: { id: this.id, type: 'canvasRecover' } });
+				} catch (e) {}
+				if (skinSwitch.rendererOnMessage.clearById) {
+					skinSwitch.rendererOnMessage.clearById(this.id);
+				}
+			}
+			if (this.renderer && this.renderer._qhlyOwners) this.renderer._qhlyOwners.delete(this.id);
+			this._lastSprite = null;
 			if (this.canvas && this.canvas.parentNode) this.canvas.parentNode.removeChild(this.canvas);
 			this.canvas = null;
 			this.renderer = null;

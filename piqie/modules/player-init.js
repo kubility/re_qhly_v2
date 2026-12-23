@@ -267,7 +267,6 @@ export function createPlayerInitMethods(lib, game, get, skinSwitch) {
                             } else if (string.startsWith('/effect/win')) {
                                 replace = 'effect/' + id + '/' + skinId + '/' + 'victory'
                             }
-                            console.log('string...', string)
                             if (replace.length) {
                                 let rp = skinSwitch.audioMap[replace];
                                 if (rp) {
@@ -391,15 +390,9 @@ export function createPlayerInitMethods(lib, game, get, skinSwitch) {
                     }
                 })
             }
-            if (isPlayer) {
-                if (!player._inits) {
-                    player._inits = []
-                }
-                player._inits.push(function () {
-                    checkChangeSkin()
-                    initPlayerAudio()
-                })
-            }
+            // [泄漏治理] 原此处每次 chukuangPlayerInit 都向 player._inits push 一条
+            // 持有 player/playParams/audio 闭包的回调，但全项目无任何地方消费 _inits，
+            // 换肤/重开局后只增不减；下方已直接执行 checkChangeSkin + initPlayerAudio。
             if (isPlayer && player.name1) {
                 initPlayerAudio()
                 checkChangeSkin()

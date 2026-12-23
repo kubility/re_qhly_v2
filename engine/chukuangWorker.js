@@ -135,13 +135,23 @@ class PlayerAnimation {
     }
 
     playChuKuangSpine(playNode, animation, data, notSetPos) {
+        // [崩溃治理] 缺动作/缺出框参数的皮肤不能让 showTimeout 挂不上，
+        // 否则主线程 chukuangState.status 与全屏出框画布永久停在出框态。
+        if (!playNode || !playNode.player || !animation || !data) {
+            console.warn('[千幻聆音] 出框参数缺失,直接复位:', data && data.id);
+            if (data) postMessage({ 'message': 'recoverDaiJi', 'id': data.id, 'skinId': data.skinId })
+            return
+        }
         // 是否要取消连续出框
         if (!this.playerState[data.id]) {
         }
         this.playerState[data.id] = { 'time': new Date().getTime() };
         this.playerState[data.id]['action'] = data.action
         // playNode.angle = undefined
-        let showTime = animation.showTime * 1000
+        // showTime 若为 NaN/Infinity/异常大值，setTimeout 会 0ms 立即触发或永不结束；钳到有限区间
+        let rawShowTime = Number(animation.showTime) * 1000
+        if (!isFinite(rawShowTime) || rawShowTime <= 0) rawShowTime = 2000
+        let showTime = Math.min(Math.max(rawShowTime, 200), 30000)
         let delayTime = 400
 
         if (!(playNode.player.shizhounian || playNode.player.chuchang || playNode.player.qhlxBigAvatar)) {
@@ -171,7 +181,6 @@ class PlayerAnimation {
         }
 
         showTime /= (playNode.speed || 1)
-        console.log('showTime', showTime, animation.showTime, playNode.speed, 'action:', data.action)
         this.playerState[data.id]['endTime'] = new Date().getTime() + showTime
         playNode.actionParams.showTimeout = setTimeout(() => {
             if (playNode.player.shizhounian || playNode.player.qhlxBigAvatar) {
@@ -224,7 +233,7 @@ class PlayerAnimation {
         }
         if (!data.me) {
             if (playNode.player.atkFlipX || this.isAttackFlipX) {
-                if (data.direction.isLeft) {
+                if (data.direction && data.direction.isLeft) {
                     playNode.flipX = playNode.flipX == null ? true : !playNode.flipX
                 }
             }
@@ -1419,7 +1428,6 @@ function isChuKuang(data) {
             playerState['time'] = currentTime
         }
         else {
-            console.log(playerState, currentTime, currentTime - playerState.time < 40)
             if (playerState.action != null && playerState.action !== data.action) {
                 return
             }
@@ -1948,14 +1956,27 @@ function playEffect(data) {
                 return true
             }
 
-            let animate = () => {
-                if (applyHideBlack()) {
+            // [卡皮治理] 原实现是 60fps 无限 rAF，与主骨骼渲染并行逐帧遍历全部 slot，
+            // 且同一节点可重复启动多条循环；黑边检测 30fps 足够，并加防重入与超时自停。
+            if (node._qhlyHideBlackRunning) return
+            node._qhlyHideBlackRunning = true
+            let hideBlackLast = 0
+            let hideBlackStart = Date.now()
+            let animate = (time) => {
+                if (time - hideBlackLast < 33) {
                     requestAnimationFrame(animate)
+                    return
+                }
+                hideBlackLast = time
+                if (Date.now() - hideBlackStart < 30000 && applyHideBlack()) {
+                    requestAnimationFrame(animate)
+                } else {
+                    node._qhlyHideBlackRunning = false
                 }
             }
 
-            applyHideBlack()
-            animate()
+            if (applyHideBlack()) requestAnimationFrame(animate)
+            else node._qhlyHideBlackRunning = false
         }
     }
 
@@ -2087,14 +2108,27 @@ function playEffect2(data) {
                 return true
             }
 
-            let animate = () => {
-                if (applyHideBlack()) {
+            // [卡皮治理] 原实现是 60fps 无限 rAF，与主骨骼渲染并行逐帧遍历全部 slot，
+            // 且同一节点可重复启动多条循环；黑边检测 30fps 足够，并加防重入与超时自停。
+            if (node._qhlyHideBlackRunning) return
+            node._qhlyHideBlackRunning = true
+            let hideBlackLast = 0
+            let hideBlackStart = Date.now()
+            let animate = (time) => {
+                if (time - hideBlackLast < 33) {
                     requestAnimationFrame(animate)
+                    return
+                }
+                hideBlackLast = time
+                if (Date.now() - hideBlackStart < 30000 && applyHideBlack()) {
+                    requestAnimationFrame(animate)
+                } else {
+                    node._qhlyHideBlackRunning = false
                 }
             }
 
-            applyHideBlack()
-            animate()
+            if (applyHideBlack()) requestAnimationFrame(animate)
+            else node._qhlyHideBlackRunning = false
         }
     }
 
@@ -2363,6 +2397,10 @@ function loadResources(data) {
 
 onmessage = function (e) {
     let data = e.data
+    if (!data || !data.message) return
+    // [崩溃治理] 单条脏消息不得杀死整个出框 worker：否则全屏出框 canvas 停在最后一帧，
+    // 主线程 chukuangState.status 永远为 true，出框卡死且后续所有特效失效。
+    try {
     switch (data.message) {
         case 'CREATE':
             createChuKuang(data)
@@ -2414,7 +2452,20 @@ onmessage = function (e) {
                 htmlElementMap[data.elementId].updateBoundRect(data.boundRect)
             }
             break
+        case 'STOP_FOLLOW_ELEMENT':
+            // [泄漏修复] 跟随特效结束后回收虚拟 DOM 代理，避免 htmlElementMap 只增不减
+            if (data.elementId !== undefined) delete htmlElementMap[data.elementId]
+            break
 
     }
-
+    } catch (err) {
+        console.error('[千幻聆音] 出框 worker 消息处理异常:', data.message, err)
+        // 仅在该 id 正处于出框态时补发恢复，避免普通特效异常误清正在进行的出框
+        try {
+            if (playerAnimation && playerAnimation.playerState && playerAnimation.playerState[data.id]) {
+                playerAnimation.playerState[data.id] = false
+                postMessage({ 'message': 'recoverDaiJi', 'id': data.id, 'skinId': data.skinId })
+            }
+        } catch (_) {}
+    }
 }

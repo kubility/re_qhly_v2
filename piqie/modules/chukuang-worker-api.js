@@ -1,14 +1,45 @@
+import { qhlyCalcDpr } from '../../core/dpr.js';
+
 export function createChukuangWorkerApi(lib, ui, game, _status) {
     return {
         chukuangWorkerApi: {
             _elementIdCounter: 0,
             _followUpdateMap: new Map(),
+            // [泄漏修复] 跟随坐标循环必须有明确终点，否则每播一次 follow 特效就永久多一条主线程 rAF。
+            _stopFollowUpdate: function (worker, elementId) {
+                if (this._followUpdateMap) this._followUpdateMap.delete(elementId)
+                try {
+                    if (worker) worker.postMessage({ message: 'STOP_FOLLOW_ELEMENT', elementId: elementId })
+                } catch (e) {}
+            },
             _startFollowUpdate: function(worker, elementId, originalParent, canvasId) {
                 if (!this._followUpdateMap) this._followUpdateMap = new Map()
-                let canvas = document.getElementById(canvasId)
-                let updateLoop = () => {
+                if (this._followUpdateMap.has(elementId)) return
+                // 并发上限：worker 侧无特效结束回执，密集战斗时锁死最多 4 条跟随循环，
+                // 防止 15s 兜底窗口内 rAF 条数线性堆积
+                while (this._followUpdateMap.size >= 4) {
+                    let oldestId = this._followUpdateMap.keys().next().value
+                    let oldest = this._followUpdateMap.get(oldestId)
+                    this._stopFollowUpdate(oldest && oldest.worker, oldestId)
+                }
+                let startedAt = null
+                let lastSent = 0
+                let updateLoop = (now) => {
                     if (!this._followUpdateMap.has(elementId)) return
+                    if (startedAt == null) startedAt = now
+                    // 元素离场 / 超过 15s 兜底：立即停止，避免循环永久驻留
+                    if (originalParent.isConnected === false || now - startedAt > 15000) {
+                        this._stopFollowUpdate(worker, elementId)
+                        return
+                    }
                     try {
+                        // 跟随坐标 30fps 足够，省掉每帧两次 getBoundingClientRect + postMessage
+                        if (lastSent && now - lastSent < 30) {
+                            requestAnimationFrame(updateLoop)
+                            return
+                        }
+                        lastSent = now
+                        let canvas = document.getElementById(canvasId)
                         let parentRect = originalParent.getBoundingClientRect()
                         if (canvas) {
                             let canvasRect = canvas.getBoundingClientRect()
@@ -39,10 +70,10 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                         }
                         requestAnimationFrame(updateLoop)
                     } catch (e) {
-                        this._followUpdateMap.delete(elementId)
+                        this._stopFollowUpdate(worker, elementId)
                     }
                 }
-                this._followUpdateMap.set(elementId, { element: originalParent, loop: updateLoop })
+                this._followUpdateMap.set(elementId, { element: originalParent, worker: worker, loop: updateLoop })
                 requestAnimationFrame(updateLoop)
             },
             create: function () {
@@ -77,7 +108,9 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                     canvas: offsetCanvas,
                     pathPrefix: '../../十周年UI/assets/dynamic/',
                     isMobile: skinSwitch.isMobile(),
-                    dpr: Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1),
+                    // [卡皮治理] 出框画布是固定全屏（100%×100%），按 1.5 dpr 渲染像素量翻倍，
+                    // 全屏出框动画无需 1.5x 精度，锁 1.0 可省 55% 以上填充率与上传带宽
+                    dpr: Math.min(qhlyCalcDpr(), 1),
                     isAttackFlipX: lib.config[skinSwitch.configKey.isAttackFlipX]
                 }, [offsetCanvas]);
             },
@@ -114,7 +147,9 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                     canvas: offsetCanvas,
                     pathPrefix: '../../十周年UI/assets/dynamic/',
                     isMobile: skinSwitch.isMobile(),
-                    dpr: Math.max(window.devicePixelRatio * (window.documentZoom ? window.documentZoom : 1), 1),
+                    // [卡皮治理] 出框画布是固定全屏（100%×100%），按 1.5 dpr 渲染像素量翻倍，
+                    // 全屏出框动画无需 1.5x 精度，锁 1.0 可省 55% 以上填充率与上传带宽
+                    dpr: Math.min(qhlyCalcDpr(), 1),
                     isAttackFlipX: lib.config[skinSwitch.configKey.isAttackFlipX]
                 }, [offsetCanvas]);
             },
@@ -446,7 +481,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                     isPrimary: data.isPrimary,
                     skinId: data.skinId
                 })
-                skinSwitch.rendererOnMessage.addListener(player, 'hideAllNodeEnd', function () {
+                // [覆盖治理] 原 addListener 单槽会被并发出框覆盖，导致 hideAllNode 已执行但 chukuangStart 永不发出
+                skinSwitch.rendererOnMessage.appendListener(player, 'hideAllNodeEnd', function () {
                     let pp = skinSwitch.getCoordinate(player, true)
                     let me = player === game.me
                     skinSwitch.chukuangWorker.postMessage({
@@ -493,7 +529,7 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                             // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
-                })
+                }, undefined, true)
             },
             recoverDaiJi: function (data) {
                 let player = this.getPlayerById(data.id, data.qhlxBigAvatar)
@@ -601,7 +637,8 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                     isPrimary: data.isPrimary,
                     skinId: data.skinId
                 })
-                skinSwitch.rendererOnMessage.addListener(player, 'hideAllNodeEnd', function () {
+                // [覆盖治理] 同 chukuangStart，并用 once 避免监听表按出框次数累积
+                skinSwitch.rendererOnMessage.appendListener(player, 'hideAllNodeEnd', function () {
                     let pp = skinSwitch.getCoordinate(player, true)
                     let me = player === game.me
                     skinSwitch.chukuangWorker2.postMessage({
@@ -648,7 +685,7 @@ export function createChukuangWorkerApi(lib, ui, game, _status) {
                             // 主路径无专属音效时静默跳过（原 千幻聆音/audio/effect 目录从未存在）
                         })
                     }
-                })
+                }, undefined, true)
             },
             recoverDaiJi: function (data) {
                 let player = this.getPlayerById(data.id, data.qhlxBigAvatar)

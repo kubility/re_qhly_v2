@@ -2181,14 +2181,14 @@ var spine;
 		AssetManager.prototype.remove = function (path) {
 			path = this.pathPrefix + path;
 			var asset = this.assets[path];
-			if (asset.dispose)
+			if (asset && asset.dispose)
 				asset.dispose();
 			this.assets[path] = null;
 		};
 		AssetManager.prototype.removeAll = function () {
 			for (var key in this.assets) {
 				var asset = this.assets[key];
-				if (asset.dispose)
+				if (asset && asset.dispose)
 					asset.dispose();
 			}
 			this.assets = {};
