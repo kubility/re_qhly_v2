@@ -57,6 +57,12 @@ export function acquireQuota(player) {
  */
 export function releaseDynamic(player) {
   var dyn = player.dynamic;
+  // 清掉 play2 自动播放定时器：未中标角色的 init 与武将离场都走这里，
+  // 若只清 this.dynamic 而不清 timer，残留定时器会继续持有 player 直到下一次触发。
+  clearTimeout(player.playPrimaryTimer);
+  clearTimeout(player.playDeputyTimer);
+  player.playPrimaryTimer = null;
+  player.playDeputyTimer = null;
   releaseQuota(player);
   if (dyn && typeof dyn.destroy === 'function') dyn.destroy();
   player.dynamic = null;

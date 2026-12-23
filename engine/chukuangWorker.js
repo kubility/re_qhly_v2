@@ -67,10 +67,7 @@ class PlayerAnimation {
 
                 if (!anni.hasSpine(actionParams.name)) {
                     let skelType = actionParams.json ? 'json' : 'skel';
-                    anni.loadSpine(actionParams.name, skelType, function () {
-                        console.log('预加载骨骼成功', actionParams.name)
-                    }, function () {
-                        console.log('播放骨骼失败, 参数: ', actionParams, '次数: ', times)
+                    anni.loadSpine(actionParams.name, skelType, null, function () {
                         if (times < 0) {
                             pLoad(actionParams, times + 1)
                         }
@@ -293,7 +290,6 @@ class PlayerAnimation {
                         let playZhishixian = () => {
 
                             let zhishixianTime = 0
-                            console.log('attackArgs --> ', attackArgs)
                             let getStartXY = () => {
                                 let x1, y1
 
@@ -452,34 +448,26 @@ class PlayerAnimation {
         if (actionParams.triggername !== 'useCardBefore' && data.action === 'GongJi' && playNode.actionParams.attackArgs) {
             if (curTime / lastTime >= 0.75) {
                 entry.trackTime = 0
-                console.log('多指重置')
             } else {
                 lastTime = lastTime - curTime
-                console.log('多指连续')
             }
         } else if (data.action === 'chuchang') {
             if (curTime / lastTime >= 0.8) {
                 entry.trackTime = 0
-                console.log('出场动画重置----', curTime / lastTime, curTime)
             } else {
                 lastTime = lastTime - curTime
-                console.log('出场动画不重置------', curTime / lastTime, curTime)
             }
         } else if (data.action === 'TeShu') {
             if (curTime / lastTime >= 0.7) {
                 entry.trackTime = 0
-                console.log('特殊动画重置----', curTime / lastTime, curTime)
             } else {
                 lastTime = lastTime - curTime
-                console.log('特殊动画不重置------', curTime / lastTime, curTime)
             }
         } else {
             if (curTime / lastTime >= 0.1) {
                 entry.trackTime = 0
-                console.log('重置----', curTime / lastTime, curTime)
             } else {
                 lastTime = lastTime - curTime
-                console.log('不重置------', curTime / lastTime, curTime)
             }
         }
 
@@ -525,7 +513,7 @@ class PlayerAnimation {
     }
 
     errPlaySpine(data) {
-        console.log('播放失败....', data)
+        console.warn('[千幻聆音] 出框骨骼播放失败', data && data.name);
     }
     completeParams(player) {
         if (!player) return
@@ -1690,7 +1678,6 @@ function adjust(data) {
                 updatedNodes++;
             }
         }
-        console.log(`adjust: 已更新 ${updatedNodes} 个动画节点，动作类型: ${data.action}`);
     }
 }
 
@@ -2261,7 +2248,7 @@ function decadeAniFunc(data) {
                         }
                         dynamic.playSpine(sprite, position)
                     }, () => {
-                        console.log('err')
+                        console.warn('[千幻聆音] 特效骨骼加载失败', sprite && sprite.name);
                     });
                 }
             })()
@@ -2290,7 +2277,7 @@ function decadeAniFunc(data) {
                         }
                         dynamic.playSpine(sprite, position)
                     }, () => {
-                        console.log('err')
+                        console.warn('[千幻聆音] 循环特效骨骼加载失败', sprite && sprite.name);
                     })
                 }
             })()
@@ -2373,12 +2360,12 @@ function decadeAniFunc(data) {
 }
 
 function loadResources(data) {
+    if (!data || !playerAnimation || !playerAnimation.animationManager) return
     const { players, skels } = data
     if (players) {
         for (let playerParams of players) {
             playerAnimation.preLoadPlayerSkel({ player: playerParams })
         }
-        console.log('提前加载变身骨骼', players);
     }
     if (skels) {
         let am = playerAnimation.animationManager
@@ -2388,10 +2375,7 @@ function loadResources(data) {
                 dy.loadSpine(skel.name, skel.json ? 'json' : 'skel')
             }
         }
-        console.log('提前加载变身特效', skels);
     }
-
-
 }
 
 

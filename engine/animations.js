@@ -4613,7 +4613,7 @@ class DecadeAnimationOffscreenProxy {
             // 提前加载
             for (let item of fileList) {
                 _this.loadSpine(item.name, item.fileType ? item.fileType : 'skel', null, () => {
-                    console.log('骨骼加载失败', item.name)
+                    console.warn('[千幻聆音] 骨骼加载失败', item.name)
                 }, '3.6')
             }
         });
@@ -4729,7 +4729,6 @@ class DecadeAnimationOffscreenProxy {
             if (eventId in this.eventMap) {
                 this.eventMap[eventId](data.data)
                 delete this.eventMap[eventId]
-                console.log('this.eventMap', this.eventMap)
             }
         }
 
@@ -4808,14 +4807,13 @@ class DecadeAnimationOffscreenProxy {
 
     getSpineActions(filename, callback) {
         this.postFuncMsg('getSpineActions', [filename], (data) => {
-            console.log('响应消息, data======', data)
+            if (data && data.error) console.warn('[千幻聆音] 获取骨骼动作失败', filename)
         })
     };
 
     getSpineBounds(filename, callback) {
         this.postFuncMsg('getSpineBounds', [filename], (data) => {
             if (callback) {
-                console.log('---> bounds', data)
                 callback(data.data)
             }
         })
@@ -4919,14 +4917,13 @@ class DecadeAnimationProxy {
                 if (version && version !== '3.6') {
                     _this.nameVersionMap[sprite.name] = version
                 }
-                console.log('version.....', version, sprite)
                 dynamic.playSpine(sprite, position)
                 if (onsuccess) {
                     onsuccess()
                 }
             }, (data) => {
                 if (onerror) onerror(data)
-                console.log('error', data)
+                console.warn('[千幻聆音] 骨骼加载或播放失败', sprite && sprite.name)
             })
         }
     }

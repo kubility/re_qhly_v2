@@ -1,5 +1,43 @@
 import { effectsPath } from '../../core/paths.js';
 
+// [性能] 卡牌英译中映射是静态表，提到模块顶层，避免每次 game.playAudio 都重建 30+ 键对象
+const CARD_EN_TO_CN = {
+    bingliang: '兵粮寸断',
+    guohe: '过河拆桥',
+    huogong: '火攻',
+    jiedao: '借刀杀人',
+    jiu: '酒',
+    juedou: '决斗',
+    lebu: '乐不思蜀',
+    nanman: '南蛮入侵',
+    sha: '杀',
+    tao: '桃',
+    sha_fire: '火杀',
+    sha_thunder: '雷杀',
+    shan: '闪',
+    shandian: '闪电',
+    shunshou: '顺手牵羊',
+    taoyuan: '桃园结义',
+    tiesuo: '铁索连环',
+    wanjian: '万箭齐发',
+    wugu: '五谷丰登',
+    wuxie: '无懈可击',
+    wuzhong: '无中生有',
+    yiyi: '以逸待劳',
+    yuanjiao: '远交近攻',
+    zhibi: '知彼知己',
+    caomu: '草木皆兵',
+    diaohulishan: '调虎离山',
+    huoshaolianying: '火烧连营',
+    chuqibuyi: '出其不意',
+    shuiyanqijun: '水淹七军',
+    binglinchengxiax: '兵临城下',
+    lulitongxin: '戮力同心',
+    lianjunshengyan: '联军盛宴',
+    sha_ice: '冰杀',
+    dongzhuxianji: '洞烛先机',
+};
+
 export function createPlayerInitMethods(lib, game, get, skinSwitch) {
     return {
         chukuangPlayerInit: function (player, isPrimary, playParams) {
@@ -162,43 +200,6 @@ export function createPlayerInitMethods(lib, game, get, skinSwitch) {
                             let replaces = string.split('/')
                             let replace = ''
 
-                            const cardEn2Cn = {
-                                bingliang: '兵粮寸断',
-                                guohe: '过河拆桥',
-                                huogong: '火攻',
-                                jiedao: '借刀杀人',
-                                jiu: '酒',
-                                juedou: '决斗',
-                                lebu: '乐不思蜀',
-                                nanman: '南蛮入侵',
-                                sha: '杀',
-                                tao: '桃',
-                                sha_fire: '火杀',
-                                sha_thunder: '雷杀',
-                                shan: '闪',
-                                shandian: '闪电',
-                                shunshou: '顺手牵羊',
-                                taoyuan: '桃园结义',
-                                tiesuo: '铁索连环',
-                                wanjian: '万箭齐发',
-                                wugu: '五谷丰登',
-                                wuxie: '无懈可击',
-                                wuzhong: '无中生有',
-                                yiyi: '以逸待劳',
-                                yuanjiao: '远交近攻',
-                                zhibi: '知彼知己',
-                                caomu: '草木皆兵',
-                                diaohulishan: '调虎离山',
-                                huoshaolianying: '火烧连营',
-                                chuqibuyi: '出其不意',
-                                shuiyanqijun: '水淹七军',
-                                binglinchengxiax: '兵临城下',
-                                lulitongxin: '戮力同心',
-                                lianjunshengyan: '联军盛宴',
-                                sha_ice: '冰杀',
-                                dongzhuxianji: '洞烛先机',
-                            }
-
                             if (string.startsWith('/card') && replaces.length === 4) {
                                 let cardName = replaces[3]
                                 if (skinSwitch.audioPlayQueue && skinSwitch.audioPlayQueue.length > 0) {
@@ -230,7 +231,7 @@ export function createPlayerInitMethods(lib, game, get, skinSwitch) {
                                                 }
                                             }
                                         
-                                            replace = 'card/' + currentId + '/' + currentSkinId + '/' + cardEn2Cn[cardName]
+                                            replace = 'card/' + currentId + '/' + currentSkinId + '/' + CARD_EN_TO_CN[cardName]
                                             if (skinSwitch.audioMap[replace]) {
                                                 skinSwitch.audioPlayQueue.splice(i, 1)
                                                 break

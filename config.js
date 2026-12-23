@@ -287,6 +287,27 @@ export let CONFIG = {
         game.saveConfig('qhly_randskin', item);
       }
     },
+    "qhly_dynamicCount": {
+      "name": "开局动态皮肤数量",
+      "intro": "每局随机指定数量的角色使用动态皮肤，其余角色显示静态原皮；关闭则全部静态原皮。减少同时运行的动皮可直接降低卡顿。",
+      "init": lib.config['extension_千幻聆音_qhly_dynamicCount'] !== undefined ? lib.config['extension_千幻聆音_qhly_dynamicCount']
+        : (lib.config.qhly_dynamicCount === undefined ? "4" : lib.config.qhly_dynamicCount),
+      "item": {
+        "0": "关闭",
+        "1": "1个",
+        "2": "2个",
+        "3": "3个",
+        "4": "4个",
+        "5": "5个",
+        "6": "6个",
+        "7": "7个",
+        "8": "8个",
+      },
+      onclick: function (item) {
+        game.saveConfig('extension_千幻聆音_qhly_dynamicCount', item);
+        game.saveConfig('qhly_dynamicCount', item);
+      }
+    },
     "qhly_extcompat": {
       "name": "扩展兼容",
       "intro": "打开此选项，千幻聆音将在一定程度上兼容大部分带有阵亡配音的扩展。如果不玩扩展武将，关闭此选项可提升性能。",

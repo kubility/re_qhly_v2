@@ -10,6 +10,7 @@
 import { lib, game, ui, get, _status } from '../core/context.js';
 import { extendSharedSkin, currentTheme, applySkinEdit } from './skin-resolve.js';
 import { ensureQuota, releaseDynamic, acquireQuota, releaseQuota } from './dynamic-slot.js';
+import { qhlyRollDynamic, qhlyIsDynamicAllowed, qhlyClearDynamicLottery } from './dynamic-lottery.js';
 import { bindAvatarClicks, syncJieMark, stripJieFromName } from './avatar-interaction.js';
 
 export function createPlayerLifecycle() {
@@ -37,7 +38,11 @@ export function createPlayerLifecycle() {
         // this.stopDynamic();
       }
       var duicfg = decadeUI.config || { dynamicSkin: true, showJieMark: true, dynamicSkinOutcrop: true };
-      var showDynamic = (this.dynamic || CUR_DYNAMIC < MAX_DYNAMIC) && duicfg.dynamicSkin;
+      // [开局动皮控量] 每局按配置随机抽 N 个角色用动皮，其余整局静态原皮：
+      // 不创建 DynamicPlayer、不占 worker/WebGL context、不注册出框与 play2 自动播放。
+      this._qhlyDynamicAllowed = qhlyRollDynamic(this, character, character2);
+      var showDynamic = this._qhlyDynamicAllowed && (this.dynamic || CUR_DYNAMIC < MAX_DYNAMIC) && duicfg.dynamicSkin;
+      if (!showDynamic && this.dynamic) releaseDynamic(this);
       if (showDynamic && _status.mode != null) {
         var skins;
         var dskins = decadeUI.dynamicSkin;
@@ -120,6 +125,11 @@ export function createPlayerLifecycle() {
           // 开启自动播放play2模式
           skinSwitch.dynamic.startPlay2Random(this)
         }
+      } else if (_status.mode != null) {
+        // 静态原皮角色仍清理旧的露头边框，不因控量开关残留动皮装饰
+        var forces = 'qun';
+        if (lib.character[character]) forces = lib.character[character][1];
+        game.qhly_checkYH(this, forces);
       }
     }
     this.invisibleSkills = [];
@@ -135,6 +145,8 @@ export function createPlayerLifecycle() {
   }
 
   function qhly_uninit() {
+    // 本局结束：作废抽签名单，下一局重新抽签（即使 player 对象与 _status 被复用）
+    qhlyClearDynamicLottery(this);
     if (this.$jieMark) {
       this.$jieMark.remove();
       this.$jieMark = undefined;
@@ -244,6 +256,8 @@ export function createPlayerLifecycle() {
     });
     this.update();
       var skin = game.qhly_getDynamicSkin(null, to), skinName;
+      // 未中标角色变身/换将后仍保持静态原皮，避免绕过开局控量重新开启动皮
+      if (skin && !qhlyIsDynamicAllowed(this)) skin = null;
       var realName = game.qhly_getRealName(to);
       if (skin) {
         skinName = game.qhly_getSkin(to);
@@ -261,7 +275,8 @@ export function createPlayerLifecycle() {
         else deputy = false;
         if (this.dynamic) {
           this.stopDynamic(primary, deputy);
-          releaseQuota(this);
+          if (!skin) releaseDynamic(this);
+          else releaseQuota(this);
         }
         if (skin) {
           this.playDynamic(skinCopy, deputy, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
@@ -272,7 +287,8 @@ export function createPlayerLifecycle() {
       } else {
         if (this.dynamic) {
           this.stopDynamic();
-          releaseQuota(this);
+          if (!skin) releaseDynamic(this);
+          else releaseQuota(this);
         }
         if (skin) {
           this.playDynamic(skinCopy, false, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
@@ -325,6 +341,9 @@ export function createPlayerLifecycle() {
 
   function qhly_playdynamic(animation, deputy, cutdybg, ignoreClip) {
     deputy = deputy === true;
+    // 能走到这里说明是开局抽中或用户主动换肤/自愈重播，标记为已启用动皮，
+    // 避免后续变身 reinit 误把用户主动开启的动皮清回静态。
+    this._qhlyDynamicAllowed = true;
     var duicfg = decadeUI.config || { dynamicSkin: true, showJieMark: true, dynamicSkinOutcrop: true };
     if (animation == undefined) return console.error('playDynamic: 参数1不能为空');
     var dynamic = this.dynamic;

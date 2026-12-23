@@ -72,10 +72,8 @@ function preLoadChuKuangSkel(dynamic, apnode) {
 	let pLoad = function (actionParams) {
 		if (actionParams) {
 			if (!dynamic.hasSpine(actionParams.name)) {
-				dynamic.loadSpine(actionParams.name, actionParams.json ? 'json' : 'skel', function () {
-					console.log('预加载出场骨骼成功')
-				}, function (data) {
-					console.log('播放骨骼失败, 参数: ', data)
+				dynamic.loadSpine(actionParams.name, actionParams.json ? 'json' : 'skel', null, function (data) {
+					console.warn('[千幻聆音] 出场骨骼预加载失败', data && data.name)
 				})
 			}
 		}
@@ -225,7 +223,6 @@ function playSkin(am, data) {
 								console.error(errMsg)
 								postMessage({ id: data.id, type: 'logMessage', msg: { errMsg: errMsg } })
 							}
-							console.log('加载骨骼失败', sprite)
 						})
 					} catch (e) {
 						postMessage({ id: data.id, type: 'logMessage', msg: { errMsg: e.toString() } })
@@ -592,7 +589,6 @@ function startPlaySkin(data) {
 			node.isbeijing = true;
 		} catch (e) {
 			console.error(e);
-			console.log('dynamic=====', dynamic, data);
 		}
 
 		// 获取所有actions
@@ -641,7 +637,6 @@ function startPlaySkin(data) {
 			node.isqianjing = true;
 		} catch (e) {
 			console.error(e);
-			console.log('dynamic=====', dynamic, data);
 		}
 
 		// 获取所有actions
@@ -1006,11 +1001,8 @@ function action(data) {
 					if (apnode.qianjingNode) {
 						apnode.qianjingNode.opacity = 1
 					}
-					console.log('apnode', apnode.action, apnode)
 					// 假动皮不需要回复原有姿势
-					if (!playNode && apnode.skeleton.defaultAction === animation.name) {
-						console.log('aaaa', apnode, animation)
-					} else {
+					if (playNode || apnode.skeleton.defaultAction !== animation.name) {
 						apnode.skeleton.state.setAnimation(0, apnode.action || apnode.skeleton.defaultAction, true)
 					}
 					releaseChukuang(data.id, ckToken)
@@ -1068,7 +1060,6 @@ function action(data) {
 			// 防止第二次进来就不随机了
 			actionParams.action = randomChoice(actionParams._oldAction)
 		}
-		console.log('chukuangactionParams--->', actionParams)
 		let playedSprite = dynamic.playSpine(actionParams)
 		// 播放当前节点的动画, 隐藏原来的节点动画
 		playedSprite.opacity = 0
@@ -1083,7 +1074,7 @@ function action(data) {
 	}
 
 	let errPlaySpine = function (data) {
-		console.log('播放失败....', data)
+		console.warn('[千幻聆音] 动皮动作播放失败', data && data.name)
 	}
 
 	if (data.action === 'GongJi') {
@@ -1495,7 +1486,7 @@ function debug(data) {
 				// window.postMessage(false)
 				window.postMessage({ id: data.id, type: 'canvasRecover' })
 				window.postMessage({ id: data.id, type: 'debugNoChuKuang' })
-				console.log('播放骨骼失败, 参数: ', data)
+				console.warn('[千幻聆音] 动皮骨骼播放失败', data && data.name)
 			}
 
 			if (actionParams.name === apnode.name) {
@@ -1609,7 +1600,6 @@ function adjust(data) {
 			apnode.angle = data.angle
 			apnode.player.angle = data.angle
 		}
-		console.log('当前待机位置参数x', apnode.x, '当前待机位置参数y', apnode.y, 'scale', apnode.scale, 'angle', apnode.angle)
 	} else if (data.mode === 'chukuang') {
 		let actionParams = apnode.player.gongjiAction
 		if (!actionParams) return
@@ -1690,11 +1680,6 @@ function adjust(data) {
 			}
 		}
 		actionParams.posAuto = false
-		if (apnode.chukuangNode) {
-			console.log('当前出框位置参数x', apnode.chukuangNode.x, '当前出框位置参数y', apnode.chukuangNode.y, 'scale', apnode.chukuangNode.scale)
-		} else {
-			console.log('当前出框位置参数x', apnode.x, '当前出框位置参数y', apnode.y, 'scale', apnode.scale)
-		}
 	} else if (data.mode === 'beijing') {
 		if (apnode.beijingNode == null) {
 			return
@@ -1713,7 +1698,6 @@ function adjust(data) {
 		} else if (data.angle != null) {
 			apnode.beijingNode.angle = data.angle
 		}
-		console.log('当前待机位置参数x', apnode.beijingNode.x, '当前待机位置参数y', apnode.beijingNode.y, 'scale', apnode.beijingNode.scale, 'angle', apnode.beijingNode.angle)
 	} else if (data.mode === 'qianjing') {
 		if (apnode.qianjingNode == null) {
 			return
@@ -1732,7 +1716,6 @@ function adjust(data) {
 		} else if (data.angle != null) {
 			apnode.qianjingNode.angle = data.angle
 		}
-		console.log('当前待机位置参数x', apnode.qianjingNode.x, '当前待机位置参数y', apnode.qianjingNode.y, 'scale', apnode.qianjingNode.scale, 'angle', apnode.qianjingNode.angle)
 	}
 }
 
@@ -2122,7 +2105,6 @@ function loadResources(data) {
 		for (let res of players) {
 			preLoad(am, res)
 		}
-		console.log('预加载待机骨骼成功')
 	}
 }
 
@@ -2140,7 +2122,6 @@ function find(data) {
 function show(data) {
 	let am = animationManagers.getById(data.id);
 	if (!am) return;
-	console.log('am-----', am)
 	let dynamic = am.getAnimationBySkinId(data.skinID)
 	let apnode = am.getNodeBySkinId(data.skinID);
 	if (!apnode) return
@@ -2359,7 +2340,6 @@ function getDefaultParam(dynamic, t) {
 	// t.x = [0, xx]
 	// t.y = [0, yy]
 
-	console.log('scale', 'x', 'y', scale, xx, yy)
 }
 
 
@@ -2583,7 +2563,6 @@ function setShiZhouNianGongJiPos(apnode, data) {
 		apnode.x = data.player.x + data.player.width / 2
 		apnode.y = data.player.y + data.player.height / 2
 		// apnode.scale *= 1.2
-		console.log('x,y', xRate, yRate)
 		if (xRate < 0.3) {
 			apnode.x += data.player.width * 0.25
 		}
