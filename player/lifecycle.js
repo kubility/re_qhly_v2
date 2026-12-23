@@ -11,11 +11,107 @@ import { lib, game, ui, get, _status } from '../core/context.js';
 import { extendSharedSkin, currentTheme, applySkinEdit } from './skin-resolve.js';
 import { ensureQuota, releaseDynamic, acquireQuota, releaseQuota } from './dynamic-slot.js';
 import { qhlyRollDynamic, qhlyIsDynamicAllowed, qhlyClearDynamicLottery } from './dynamic-lottery.js';
+import { qhlyDynamicRuntimeReady, qhlyRefreshSharedSkins, qhlyScheduleDynamicCatchup, qhlyCancelDynamicCatchup } from './dynamic-ready.js';
 import { bindAvatarClicks, syncJieMark, stripJieFromName } from './avatar-interaction.js';
 
 export function createPlayerLifecycle() {
   var qhly_oldinit = lib.element.player.qh_old_init;
   var qhly_old$init = lib.element.player.qh_old_$init;
+
+  /**
+   * 为一个已抽中动皮的角色启动动皮；返回是否真正启动了至少一个动皮。
+   * qhly_init 与首局补启动队列共用这一份实现，避免两套逻辑漂移。
+   */
+  function startDynamicForPlayer(player, character, character2, duicfg) {
+    // 全局动皮开关被关掉，或首局 lib.init.js 异步注入尚未完成时，让位给静态/补启动队列
+    // 补启动时实时读 decadeUI.config，不用开局那一刻的快照，避免配置后到被误覆盖
+    duicfg = (typeof decadeUI !== 'undefined' && decadeUI && decadeUI.config) || duicfg;
+    if (!duicfg || !duicfg.dynamicSkin || !qhlyDynamicRuntimeReady()) return false;
+    qhlyRefreshSharedSkins(player, character, character2);
+
+    var avatars = player.doubleAvatar ? [character, character2] : [character];
+    var dskins = decadeUI.dynamicSkin;
+    var started = false;
+    var increased;
+    for (var i = 0; i < avatars.length; i++) {
+      let hide = [];
+      if (lib.character[avatars[i]] && lib.character[avatars[i]][4]) hide = lib.character[avatars[i]][4];
+      let isHide;
+      if (hide.length > 0 && hide[0] == "hiddenSkill" || get.mode() == 'guozhan') {
+        isHide = true;
+      }
+      if (isHide) continue;
+      var skins = dskins[avatars[i]];
+      if (skins == undefined) continue;
+      var keys = Object.keys(skins);
+      if (keys.length == 0) {
+        console.error('player.init: ' + avatars[i] + ' 没有设置动皮参数');
+        continue;
+      }
+      var skin, skinName;
+      var realName = game.qhly_getRealName(avatars[i]);
+      if (lib && lib.config && lib.config.qhly_skinset && lib.config.qhly_skinset.djtoggle && lib.config.extensions && lib.config.extensions.includes('千幻聆音') && lib.config['extension_千幻聆音_enable']) {
+        skin = null;
+        var namex = avatars[i];
+        var value = game.qhly_getSkin(namex);
+        skinName = game.qhly_getSkin(namex);
+        if (skinName == null) skinName = '经典形象.jpg';
+        if (value) value = value.substring(0, value.lastIndexOf('.'));
+        else {
+          value = '经典形象';
+          realName = avatars[i];
+        }
+        if (lib.config.qhly_skinset.djtoggle[namex] &&
+          lib.config.qhly_skinset.djtoggle[namex][value]) continue;
+        for (var j of Object.keys(skins)) {
+          if (j == value) skin = skins[value];
+        }
+      } else skin = skins[Object.keys(skins)[0]];
+      if (skin == null) continue;
+      // [修复] formatDS 会原地改写配置，必须先拷贝，避免污染 decadeUI.dynamicSkin。
+      var skinCopy = game.qhly_deepClone(skin);
+      skinCopy = game.qhly_formatDS(skinCopy, avatars[i]);
+      if (skinCopy.action && skinCopy.pos) skinCopy.action = "ChuChang";
+      if (skinCopy.speed == undefined) skinCopy.speed = 1;
+      if (!skinCopy.skinName) skinCopy.skinName = keys[i];
+      skinCopy.player = skinCopy;
+      if (!player.doubleAvatar && dynamicExt) {
+        if (player == game.me) {
+          if (dynamicExt.selectSkinData && dynamicExt.selectSkinData.value) dynamicExt.selectSkinData.value = keys[i];
+        }
+      }
+      applySkinEdit(skinCopy, realName, skinName, currentTheme());
+      // [卡皮治理] 此处已深拷贝出独立配置，标记后 playDynamic 不再二次深拷贝
+      // （配置含 skinCopy.player = skinCopy 自引用，开局 8 武将重复深拷贝开销明显）
+      skinCopy.__qhlyCloned = true;
+      player.playDynamic(skinCopy, i == 1, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
+      started = true;
+      // 修改3 start  此处修改是因为动皮和背景加载需要时间, 在动皮加载好之前用一个默认背景代替, 防止武将框黑一片
+      if (i == 0 || !player.dynamic.primary) {
+        if (skinCopy.background) {
+          player.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/十周年UI/assets/dynamic/' + skinCopy.background + '")';
+        } else {
+          player.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/千幻聆音/assets/image/card/card.png")'
+        }
+      }
+      // 修改3 end
+      if (!increased) {
+        increased = true;
+        acquireQuota(player);
+      }
+
+      var forces = 'qun';
+      if (lib.character[character]) forces = lib.character[character][1];
+      if (!isHide) {
+        game.qhly_checkYH(player, forces);
+      }
+    }
+    if (started && game.qhly_hasExtension('皮肤切换') && window.skinSwitch && lib.config[window.skinSwitch.configKey.useDynamic]) {
+      // 开启自动播放play2模式
+      skinSwitch.dynamic.startPlay2Random(player)
+    }
+    return started;
+  }
 
   function qhly_init(character, character2, skill) {
     var isYh = this.getElementsByClassName("skinYh");
@@ -44,86 +140,23 @@ export function createPlayerLifecycle() {
       var showDynamic = this._qhlyDynamicAllowed && (this.dynamic || CUR_DYNAMIC < MAX_DYNAMIC) && duicfg.dynamicSkin;
       if (!showDynamic && this.dynamic) releaseDynamic(this);
       if (showDynamic && _status.mode != null) {
-        var skins;
-        var dskins = decadeUI.dynamicSkin;
-        var increased;
-        for (var i = 0; i < avatars.length; i++) {
-          let hide = [];
-          if (lib.character[avatars[i]] && lib.character[avatars[i]][4]) hide = lib.character[avatars[i]][4];
-          let isHide;
-          if (hide.length > 0 && hide[0] == "hiddenSkill" || get.mode() == 'guozhan') {
-            isHide = true;
-          }
-          if (isHide) continue;
-          skins = dskins[avatars[i]];
-          if (skins == undefined) continue;
-          var keys = Object.keys(skins);
-          if (keys.length == 0) {
-            console.error('player.init: ' + avatars[i] + ' 没有设置动皮参数');
-            continue;
-          }
-          var skin, skinName;
-          var realName = game.qhly_getRealName(avatars[i]);
-          if (lib && lib.config && lib.config.qhly_skinset && lib.config.qhly_skinset.djtoggle && lib.config.extensions && lib.config.extensions.includes('千幻聆音') && lib.config['extension_千幻聆音_enable']) {
-            skin = null;
-            var namex = avatars[i];
-            var value = game.qhly_getSkin(namex);
-            skinName = game.qhly_getSkin(namex);
-            if (skinName == null) skinName = '经典形象.jpg';
-            if (value) value = value.substring(0, value.lastIndexOf('.'));
-            else {
-              value = '经典形象';
-              realName = avatars[i];
-            }
-            if (lib.config.qhly_skinset.djtoggle &&
-              lib.config.qhly_skinset.djtoggle[namex] &&
-              lib.config.qhly_skinset.djtoggle[namex][value]) continue;
-            for (var j of Object.keys(skins)) {
-              if (j == value) skin = skins[value];
-            }
-          } else skin = skins[Object.keys(skins)[0]];
-          if (skin == null) continue;
-          // [修复] formatDS 会原地改写配置，必须先拷贝，避免污染 decadeUI.dynamicSkin。
-          var skinCopy = game.qhly_deepClone(skin);
-          skinCopy = game.qhly_formatDS(skinCopy, avatars[i]);
-          if (skinCopy.action && skinCopy.pos) skinCopy.action = "ChuChang";
-          if (skinCopy.speed == undefined) skinCopy.speed = 1;
-          if (!skinCopy.skinName) skinCopy.skinName = keys[i];
-          skinCopy.player = skinCopy;
-          if (!this.doubleAvatar && dynamicExt) {
-            if (this == game.me) {
-              if (dynamicExt.selectSkinData && dynamicExt.selectSkinData.value) dynamicExt.selectSkinData.value = keys[i];
-            }
-          }
-          applySkinEdit(skinCopy, realName, skinName, currentTheme());
-          // [卡皮治理] 此处已深拷贝出独立配置，标记后 playDynamic 不再二次深拷贝
-          // （配置含 skinCopy.player = skinCopy 自引用，开局 8 武将重复深拷贝开销明显）
-          skinCopy.__qhlyCloned = true;
-          this.playDynamic(skinCopy, i == 1, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
-          // 修改3 start  此处修改是因为动皮和背景加载需要时间, 在动皮加载好之前用一个默认背景代替, 防止武将框黑一片
-          if (i == 0 || !this.dynamic.primary) {
-            if (skinCopy.background) {
-              this.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/十周年UI/assets/dynamic/' + skinCopy.background + '")';
-            } else {
-              this.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/千幻聆音/assets/image/card/card.png")'
-            }
-          }
-          // 修改3 end
-          if (!increased) {
-            increased = true;
-            acquireQuota(this);
-          }
-
-          var forces = 'qun';
-          if (lib.character[character]) forces = lib.character[character][1];
-          if (!isHide) {
-            game.qhly_checkYH(this, forces);
-          }
-
+        var started = false;
+        try {
+          started = startDynamicForPlayer(this, character, character2, duicfg);
+        } catch (e) {
+          console.warn('[千幻聆音] 开局动皮初始化失败，等待补启动：', e);
         }
-        if (game.qhly_hasExtension('皮肤切换') && window.skinSwitch && lib.config[window.skinSwitch.configKey.useDynamic]) {
-          // 开启自动播放play2模式
-          skinSwitch.dynamic.startPlay2Random(this)
+        if (!started) {
+          // 首局异步依赖（skinShare / saveSkinParams / engine/animation.js 等）尚未就绪：
+          // 登记延迟补启动，避免这一局永久停在静态原皮，无需重开局。
+          qhlyScheduleDynamicCatchup({
+            player: this,
+            character: character,
+            character2: character2,
+            tryStart: function () {
+              return startDynamicForPlayer(this, character, character2, duicfg);
+            }.bind(this)
+          });
         }
       } else if (_status.mode != null) {
         // 静态原皮角色仍清理旧的露头边框，不因控量开关残留动皮装饰
@@ -147,6 +180,8 @@ export function createPlayerLifecycle() {
   function qhly_uninit() {
     // 本局结束：作废抽签名单，下一局重新抽签（即使 player 对象与 _status 被复用）
     qhlyClearDynamicLottery(this);
+    // 首座离场即整局结束，清空全部补启动登记；其余离场只清自身
+    qhlyCancelDynamicCatchup(this === ((game && game.players) || [])[0] ? null : this);
     if (this.$jieMark) {
       this.$jieMark.remove();
       this.$jieMark = undefined;
@@ -255,50 +290,56 @@ export function createPlayerLifecycle() {
       avatar2: this.name2 == to
     });
     this.update();
-      var skin = game.qhly_getDynamicSkin(null, to), skinName;
-      // 未中标角色变身/换将后仍保持静态原皮，避免绕过开局控量重新开启动皮
-      if (skin && !qhlyIsDynamicAllowed(this)) skin = null;
-      var realName = game.qhly_getRealName(to);
-      if (skin) {
-        skinName = game.qhly_getSkin(to);
-        var skinCopy = game.qhly_deepClone(skin);
-        if (skinCopy.action && skinCopy.pos) skinCopy.action = "ChuChang";
-        if (skinCopy.speed == undefined) skinCopy.speed = 1;
-        skinCopy.player = skinCopy;
-        applySkinEdit(skinCopy, realName, skinName, currentTheme());
-        skinCopy.__qhlyCloned = true;
-      }
-      if (this.doubleAvatar) {
-        let primary = true;
-        let deputy = true;
-        if (this.name2 == to) primary = false;
-        else deputy = false;
-        if (this.dynamic) {
-          this.stopDynamic(primary, deputy);
-          if (!skin) releaseDynamic(this);
-          else releaseQuota(this);
-        }
+      // 首局异步引擎尚未就绪时整块跳过动皮处理：playDynamic 会提前返回，
+      // 若仍执行 acquireQuota 会白占一个动皮名额，导致后续角色被挤成静态。
+      if (qhlyDynamicRuntimeReady()) {
+        var skin = game.qhly_getDynamicSkin(null, to), skinName;
+        // 未中标角色变身/换将后仍保持静态原皮，避免绕过开局控量重新开启动皮
+        if (skin && !qhlyIsDynamicAllowed(this)) skin = null;
+        var realName = game.qhly_getRealName(to);
         if (skin) {
-          this.playDynamic(skinCopy, deputy, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
-          acquireQuota(this);
+          skinName = game.qhly_getSkin(to);
+          var skinCopy = game.qhly_deepClone(skin);
+          if (skinCopy.action && skinCopy.pos) skinCopy.action = "ChuChang";
+          if (skinCopy.speed == undefined) skinCopy.speed = 1;
+          skinCopy.player = skinCopy;
+          applySkinEdit(skinCopy, realName, skinName, currentTheme());
+          skinCopy.__qhlyCloned = true;
         }
-        var forces = 'qun';
-        if (lib.character[this.name1]) forces = lib.character[this.name1][1];
-      } else {
-        if (this.dynamic) {
-          this.stopDynamic();
-          if (!skin) releaseDynamic(this);
-          else releaseQuota(this);
-        }
-        if (skin) {
-          this.playDynamic(skinCopy, false, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
-          acquireQuota(this);
-          // 修复：换肤目标动皮可能没有 background 字段，无判空会拼出 .../undefined 的背景 URL。
-          if (skin.background) {
-            this.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/十周年UI/assets/dynamic/' + skin.background + '")';
+        if (this.doubleAvatar) {
+          let primary = true;
+          let deputy = true;
+          if (this.name2 == to) primary = false;
+          else deputy = false;
+          if (this.dynamic) {
+            this.stopDynamic(primary, deputy);
+            if (!skin) releaseDynamic(this);
+            else releaseQuota(this);
+          }
+          if (skin) {
+            this.playDynamic(skinCopy, deputy, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
+            acquireQuota(this);
+          }
+        } else {
+          if (this.dynamic) {
+            this.stopDynamic();
+            if (!skin) releaseDynamic(this);
+            else releaseQuota(this);
+          }
+          if (skin) {
+            this.playDynamic(skinCopy, false, ui.arena.dataset.dynamicSkinOutcrop == 'on' && ui.arena.dataset.newDecadeStyle == 'on', lib.config['extension_千幻聆音_qhly_ignoreClips']);
+            acquireQuota(this);
+            // 修复：换肤目标动皮可能没有 background 字段，无判空会拼出 .../undefined 的背景 URL。
+            if (skin.background) {
+              this.$dynamicWrap.style.backgroundImage = 'url("' + lib.assetURL + 'extension/十周年UI/assets/dynamic/' + skin.background + '")';
+            }
           }
         }
-        var forces = 'qun';
+      }
+      var forces = 'qun';
+      if (this.doubleAvatar) {
+        if (lib.character[this.name1]) forces = lib.character[this.name1][1];
+      } else {
         if (lib.character[to]) forces = lib.character[to][1];
       }
       game.qhly_checkYH(this, forces);
@@ -341,6 +382,8 @@ export function createPlayerLifecycle() {
 
   function qhly_playdynamic(animation, deputy, cutdybg, ignoreClip) {
     deputy = deputy === true;
+    // 首局异步引擎尚未就绪时静默返回，避免 newDuilib.DynamicPlayer 未定义中断开局
+    if (!qhlyDynamicRuntimeReady()) return;
     // 能走到这里说明是开局抽中或用户主动换肤/自愈重播，标记为已启用动皮，
     // 避免后续变身 reinit 误把用户主动开启的动皮清回静态。
     this._qhlyDynamicAllowed = true;
